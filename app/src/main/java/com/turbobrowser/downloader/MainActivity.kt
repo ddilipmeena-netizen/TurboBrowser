@@ -47,6 +47,7 @@ import com.turbobrowser.downloader.ui.components.AddDownloadDialog
 import com.turbobrowser.downloader.ui.components.ConfirmDownloadDialog
 import com.turbobrowser.downloader.ui.components.ConfirmRefreshMatchDialog
 import com.turbobrowser.downloader.ui.components.PasteRefreshLinkDialog
+import com.turbobrowser.downloader.ui.components.StartupAdDialog
 import com.turbobrowser.downloader.ui.screens.BrowserScreen
 import com.turbobrowser.downloader.ui.screens.DownloadsScreen
 import com.turbobrowser.downloader.ui.screens.SettingsScreen
@@ -104,6 +105,11 @@ class MainActivity : ComponentActivity() {
                 val pendingRefreshDecision by viewModel.pendingRefreshDecision.collectAsStateWithLifecycle()
                 val validatingRefresh by viewModel.validatingRefresh.collectAsStateWithLifecycle()
                 val totalBlockedAds by viewModel.totalBlockedAds.collectAsStateWithLifecycle()
+                val googleSuggestions by viewModel.googleSuggestions.collectAsStateWithLifecycle()
+                val newsArticles by viewModel.newsArticles.collectAsStateWithLifecycle()
+                val newsLoading by viewModel.newsLoading.collectAsStateWithLifecycle()
+                val newsError by viewModel.newsError.collectAsStateWithLifecycle()
+                val showStartupAd by viewModel.showStartupAd.collectAsStateWithLifecycle()
 
                 var showAddDialog by remember { mutableStateOf(false) }
                 var pasteRefreshTarget by remember { mutableStateOf<DownloadWithSegments?>(null) }
@@ -194,6 +200,12 @@ class MainActivity : ComponentActivity() {
                                 historyItems = historyItems,
                                 searchHistoryItems = searchHistoryItems,
                                 searchEngineName = settings.searchEngine.displayName,
+                                googleSuggestions = googleSuggestions,
+                                newsEnabled = settings.newsEnabled,
+                                newsLanguage = settings.newsLanguage,
+                                newsArticles = newsArticles,
+                                newsLoading = newsLoading,
+                                newsError = newsError,
                                 downloads = downloads,
                                 refreshMode = refreshMode,
                                 desktopUserAgent = settings.desktopUserAgent,
@@ -204,6 +216,10 @@ class MainActivity : ComponentActivity() {
                                 customBlockedDomains = settings.customBlockedDomains,
                                 defaultConnections = settings.defaultConnections,
                                 pendingNavCommand = viewModel.pendingNavCommand,
+                                onAddressQueryChanged = viewModel::onAddressQueryChanged,
+                                onClearGoogleSuggestions = viewModel::clearGoogleSuggestions,
+                                onNewsLanguageChange = viewModel::setNewsLanguage,
+                                onRefreshNews = { viewModel.loadNews() },
                                 onNavigate = viewModel::navigateActiveTab,
                                 onNewTab = { incognito -> viewModel.newBrowserTab(incognito = incognito) },
                                 onSelectTab = viewModel::selectBrowserTab,
@@ -271,6 +287,10 @@ class MainActivity : ComponentActivity() {
                                 onAutoSaveChange = viewModel::setAutoSaveToPublicDownloads,
                                 onPickCustomFolder = { folderPickerLauncher.launch(null) },
                                 onSelectPresetFolder = { label -> viewModel.setDownloadFolder(null, label) },
+                                onNewsEnabledChange = viewModel::setNewsEnabled,
+                                onNewsLanguageChange = viewModel::setNewsLanguage,
+                                onSaveStartupAdConfig = viewModel::setStartupAdConfig,
+                                onPreviewStartupAd = viewModel::previewStartupAd,
                                 onOpenIncognitoTab = viewModel::openIncognitoTab
                             )
                         }
@@ -342,6 +362,16 @@ class MainActivity : ComponentActivity() {
                                 viewModel.dismissRefreshDecision()
                             }
                         }
+                    )
+                }
+
+                if (showStartupAd && settings.hasStartupAdConfig) {
+                    StartupAdDialog(
+                        clientId = settings.adSenseClientId,
+                        slotId = settings.adSenseSlotId,
+                        pageUrl = settings.startupAdPageUrl,
+                        onDismiss = viewModel::dismissStartupAd,
+                        onOpenUrlInBrowser = viewModel::openExternalUrl
                     )
                 }
             }

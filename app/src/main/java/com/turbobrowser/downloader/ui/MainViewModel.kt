@@ -5,6 +5,10 @@ import android.webkit.CookieManager
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.turbobrowser.downloader.TurboBrowserApp
+import com.turbobrowser.downloader.browser.GoogleSuggestClient
+import com.turbobrowser.downloader.browser.NewsArticle
+import com.turbobrowser.downloader.browser.NewsFeedClient
+import com.turbobrowser.downloader.browser.NewsLanguage
 import com.turbobrowser.downloader.browser.RedirectGuard
 import com.turbobrowser.downloader.data.model.BookmarkEntity
 import com.turbobrowser.downloader.data.model.DefaultSpeedDial
@@ -16,10 +20,14 @@ import com.turbobrowser.downloader.data.model.SpeedDialEntity
 import com.turbobrowser.downloader.data.preferences.AppSettings
 import com.turbobrowser.downloader.data.preferences.SearchEngine
 import com.turbobrowser.downloader.engine.CoordinatorEvent
+import com.turbobrowser.downloader.engine.HttpClientProvider
 import com.turbobrowser.downloader.engine.NewDownloadRequest
 import com.turbobrowser.downloader.engine.ProbeResult
 import com.turbobrowser.downloader.engine.RefreshValidationResult
 import com.turbobrowser.downloader.engine.UrlProber
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -27,9 +35,11 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.net.URLEncoder
 import java.util.UUID
 
@@ -93,6 +103,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val historyDao = app.database.historyDao()
     private val searchHistoryDao = app.database.searchHistoryDao()
 
+    private val sharedHttpClient = HttpClientProvider.createClient()
+    private val googleSuggestClient = GoogleSuggestClient(sharedHttpClient)
+    private val newsFeedClient = NewsFeedClient(sharedHttpClient)
+    private var suggestJob: Job? = null
+    private var newsJob: Job? = null
+    private var startupAdChecked = false
+
     val settings: StateFlow<AppSettings> = settingsRepo.settingsFlow.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
@@ -129,6 +146,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         initialValue = emptyList()
     )
 
+    private val _googleSuggestions = MutableStateFlow<List<String>>(emptyList())
+    val googleSuggestions: StateFlow<List<String>> = _googleSuggestions.asStateFlow()
+
+    private val _newsArticles = MutableStateFlow<List<NewsArticle>>(emptyList())
+    val newsArticles: StateFlow<List<NewsArticle>> = _newsArticles.asStateFlow()
+
+    private val _newsLoading = MutableStateFlow(false)
+    val newsLoading: StateFlow<Boolean> = _newsLoading.asStateFlow()
+
+    private val _newsError = MutableStateFlow<String?>(null)
+    val newsError: StateFlow<String?> = _newsError.asStateFlow()
+
+    private val _showStartupAd = MutableStateFlow(false)
+    val showStartupAd: StateFlow<Boolean> = _showStartupAd.asStateFlow()
+
     private val _selectedTab = MutableStateFlow(MainTab.BROWSER)
     val selectedTab: StateFlow<MainTab> = _selectedTab.asStateFlow()
 
@@ -163,12 +195,68 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         viewModelScope.launch {
+            val initial = settingsRepo.settingsFlow.first()
+            if (initial.newsEnabled) {
+                loadNews(initial.newsLanguage)
+            }
+            if (!startupAdChecked && initial.startupAdEnabled && initial.hasStartupAdConfig) {
+                startupAdChecked = true
+                _showStartupAd.value = true
+            }
+        }
+        viewModelScope.launch {
             coordinator.events.collect { event ->
                 when (event) {
                     is CoordinatorEvent.Toast -> _uiMessages.emit(event.message)
                     is CoordinatorEvent.DownloadCompleted -> _uiMessages.emit("Completed: ${event.fileName}")
                     is CoordinatorEvent.DownloadExpired -> _uiMessages.emit("Link expired: ${event.fileName}")
                 }
+            }
+        }
+    }
+
+    fun dismissStartupAd() {
+        _showStartupAd.value = false
+    }
+
+    fun onAddressQueryChanged(query: String, isIncognito: Boolean) {
+        suggestJob?.cancel()
+        val trimmed = query.trim()
+        if (isIncognito || trimmed.length < 2 || looksLikeDirectUrl(trimmed)) {
+            _googleSuggestions.value = emptyList()
+            return
+        }
+        val langCode = settings.value.newsLanguage.code
+        suggestJob = viewModelScope.launch {
+            delay(250L)
+            val fetched = withContext(Dispatchers.IO) {
+                googleSuggestClient.fetchSuggestions(trimmed, languageCode = langCode, maxResults = 6)
+            }
+            _googleSuggestions.value = fetched
+        }
+    }
+
+    fun clearGoogleSuggestions() {
+        suggestJob?.cancel()
+        _googleSuggestions.value = emptyList()
+    }
+
+    fun loadNews(language: NewsLanguage = settings.value.newsLanguage) {
+        newsJob?.cancel()
+        newsJob = viewModelScope.launch {
+            _newsLoading.value = true
+            _newsError.value = null
+            val result = withContext(Dispatchers.IO) {
+                runCatching { newsFeedClient.fetchNews(language, maxItems = 15) }
+            }
+            _newsLoading.value = false
+            result.onSuccess { articles ->
+                _newsArticles.value = articles
+                if (articles.isEmpty()) {
+                    _newsError.value = "No headlines available right now."
+                }
+            }.onFailure { err ->
+                _newsError.value = "Couldn't load news (${err.message ?: "offline"})"
             }
         }
     }
@@ -706,6 +794,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
     fun removeCustomBlockedDomain(domain: String) = viewModelScope.launch {
         settingsRepo.removeCustomBlockedDomain(domain)
+    }
+    fun setNewsEnabled(enabled: Boolean) = viewModelScope.launch {
+        settingsRepo.setNewsEnabled(enabled)
+        if (enabled && _newsArticles.value.isEmpty()) {
+            loadNews()
+        }
+        _uiMessages.emit(if (enabled) "Latest News enabled" else "Latest News hidden")
+    }
+    fun setNewsLanguage(language: NewsLanguage) = viewModelScope.launch {
+        settingsRepo.setNewsLanguage(language)
+        _newsArticles.value = emptyList()
+        loadNews(language)
+        _uiMessages.emit("News language: ${language.label}")
+    }
+    fun setStartupAdConfig(
+        enabled: Boolean,
+        clientId: String,
+        slotId: String,
+        pageUrl: String
+    ) = viewModelScope.launch {
+        settingsRepo.setStartupAdConfig(enabled, clientId, slotId, pageUrl)
+        _uiMessages.emit("Startup ad settings saved")
+    }
+    fun previewStartupAd() {
+        if (settings.value.hasStartupAdConfig) {
+            _showStartupAd.value = true
+        } else {
+            viewModelScope.launch {
+                _uiMessages.emit("Enter your AdSense IDs or Ad Page URL first")
+            }
+        }
     }
 
     companion object {

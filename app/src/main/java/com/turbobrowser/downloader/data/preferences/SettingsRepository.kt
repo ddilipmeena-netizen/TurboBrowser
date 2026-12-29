@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.turbobrowser.downloader.browser.NewsLanguage
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -34,8 +35,17 @@ data class AppSettings(
     val nightMode: Boolean = false,
     val autoSaveToPublicDownloads: Boolean = true,
     val downloadFolderUri: String? = null,
-    val downloadFolderLabel: String = "Downloads/TurboBrowser"
-)
+    val downloadFolderLabel: String = "Downloads/TurboBrowser",
+    val newsEnabled: Boolean = true,
+    val newsLanguage: NewsLanguage = NewsLanguage.ENGLISH,
+    val startupAdEnabled: Boolean = false,
+    val adSenseClientId: String = "",
+    val adSenseSlotId: String = "",
+    val startupAdPageUrl: String = ""
+) {
+    val hasStartupAdConfig: Boolean
+        get() = startupAdPageUrl.isNotBlank() || (adSenseClientId.isNotBlank() && adSenseSlotId.isNotBlank())
+}
 
 class SettingsRepository(private val context: Context) {
 
@@ -55,11 +65,19 @@ class SettingsRepository(private val context: Context) {
         val AUTO_SAVE_PUBLIC = booleanPreferencesKey("auto_save_public_downloads")
         val DOWNLOAD_FOLDER_URI = stringPreferencesKey("download_folder_uri")
         val DOWNLOAD_FOLDER_LABEL = stringPreferencesKey("download_folder_label")
+        val NEWS_ENABLED = booleanPreferencesKey("news_enabled")
+        val NEWS_LANGUAGE = stringPreferencesKey("news_language")
+        val STARTUP_AD_ENABLED = booleanPreferencesKey("startup_ad_enabled")
+        val ADSENSE_CLIENT_ID = stringPreferencesKey("adsense_client_id")
+        val ADSENSE_SLOT_ID = stringPreferencesKey("adsense_slot_id")
+        val STARTUP_AD_PAGE_URL = stringPreferencesKey("startup_ad_page_url")
     }
 
     val settingsFlow: Flow<AppSettings> = context.dataStore.data.map { prefs ->
         val engineName = prefs[Keys.SEARCH_ENGINE] ?: SearchEngine.GOOGLE.name
         val engine = runCatching { SearchEngine.valueOf(engineName) }.getOrDefault(SearchEngine.GOOGLE)
+        val langName = prefs[Keys.NEWS_LANGUAGE] ?: NewsLanguage.ENGLISH.name
+        val newsLang = runCatching { NewsLanguage.valueOf(langName) }.getOrDefault(NewsLanguage.ENGLISH)
         AppSettings(
             defaultConnections = (prefs[Keys.DEFAULT_CONNECTIONS] ?: 16).coerceIn(1, 32),
             maxConcurrentDownloads = (prefs[Keys.MAX_CONCURRENT] ?: 3).coerceIn(1, 6),
@@ -75,7 +93,13 @@ class SettingsRepository(private val context: Context) {
             nightMode = prefs[Keys.NIGHT_MODE] ?: false,
             autoSaveToPublicDownloads = prefs[Keys.AUTO_SAVE_PUBLIC] ?: true,
             downloadFolderUri = prefs[Keys.DOWNLOAD_FOLDER_URI]?.takeIf { it.isNotBlank() },
-            downloadFolderLabel = prefs[Keys.DOWNLOAD_FOLDER_LABEL]?.takeIf { it.isNotBlank() } ?: "Downloads/TurboBrowser"
+            downloadFolderLabel = prefs[Keys.DOWNLOAD_FOLDER_LABEL]?.takeIf { it.isNotBlank() } ?: "Downloads/TurboBrowser",
+            newsEnabled = prefs[Keys.NEWS_ENABLED] ?: true,
+            newsLanguage = newsLang,
+            startupAdEnabled = prefs[Keys.STARTUP_AD_ENABLED] ?: false,
+            adSenseClientId = prefs[Keys.ADSENSE_CLIENT_ID].orEmpty(),
+            adSenseSlotId = prefs[Keys.ADSENSE_SLOT_ID].orEmpty(),
+            startupAdPageUrl = prefs[Keys.STARTUP_AD_PAGE_URL].orEmpty()
         )
     }
 
@@ -137,6 +161,28 @@ class SettingsRepository(private val context: Context) {
                 prefs[Keys.DOWNLOAD_FOLDER_URI] = uri
             }
             prefs[Keys.DOWNLOAD_FOLDER_LABEL] = label.ifBlank { "Downloads/TurboBrowser" }
+        }
+    }
+
+    suspend fun setNewsEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.NEWS_ENABLED] = enabled }
+    }
+
+    suspend fun setNewsLanguage(language: NewsLanguage) {
+        context.dataStore.edit { it[Keys.NEWS_LANGUAGE] = language.name }
+    }
+
+    suspend fun setStartupAdConfig(
+        enabled: Boolean,
+        clientId: String,
+        slotId: String,
+        pageUrl: String
+    ) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.STARTUP_AD_ENABLED] = enabled
+            prefs[Keys.ADSENSE_CLIENT_ID] = clientId.trim()
+            prefs[Keys.ADSENSE_SLOT_ID] = slotId.trim()
+            prefs[Keys.STARTUP_AD_PAGE_URL] = pageUrl.trim()
         }
     }
 

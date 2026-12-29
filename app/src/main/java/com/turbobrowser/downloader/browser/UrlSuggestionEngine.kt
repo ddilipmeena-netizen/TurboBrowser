@@ -7,6 +7,7 @@ import com.turbobrowser.downloader.data.model.SpeedDialEntity
 
 enum class SuggestionKind {
     SEARCH_HISTORY,
+    GOOGLE_SUGGEST,
     BROWSING_HISTORY,
     BOOKMARK,
     SPEED_DIAL,
@@ -29,6 +30,7 @@ data class UrlSuggestion(
 /**
  * Builds a mixed, ranked list of omnibox suggestions from:
  * - Search history
+ * - Live Google Search autocomplete suggestions
  * - Browsing history
  * - Bookmarks
  * - Speed Dial shortcuts
@@ -43,7 +45,8 @@ object UrlSuggestionEngine {
         bookmarks: List<BookmarkEntity>,
         speedDial: List<SpeedDialEntity>,
         searchEngineName: String,
-        maxResults: Int = 10
+        googleSuggestions: List<String> = emptyList(),
+        maxResults: Int = 12
     ): List<UrlSuggestion> {
         val query = rawQuery.trim()
         val q = query.lowercase()
@@ -58,7 +61,7 @@ object UrlSuggestionEngine {
         }
 
         if (q.isEmpty()) {
-            // Mix latest search queries + recent browsing history + top speed dial
+            // Mix latest search queries + recent browsing history
             val maxSearch = 4
             val maxHist = 5
             var sIdx = 0
@@ -127,7 +130,7 @@ object UrlSuggestionEngine {
             )
         }
 
-        // 2. Prefix-ranked matches across Search History, Browsing History, Bookmarks, and Speed Dial
+        // 2. Prefix-ranked matches across Search History, Browsing History, Bookmarks, Speed Dial, and Google Suggest
         val ranked = mutableListOf<Pair<Int, UrlSuggestion>>()
 
         searchHistory.forEach { s ->
@@ -223,8 +226,29 @@ object UrlSuggestionEngine {
             }
         }
 
+        // Google Search live autocomplete suggestions
+        googleSuggestions.forEachIndexed { idx, text ->
+            val trimmed = text.trim()
+            if (trimmed.isNotEmpty() && trimmed.lowercase() != q) {
+                val score = (80 - idx * 2).coerceAtLeast(50)
+                ranked.add(
+                    score to UrlSuggestion(
+                        id = "gs_${idx}_${trimmed.hashCode()}",
+                        kind = SuggestionKind.GOOGLE_SUGGEST,
+                        primaryText = trimmed,
+                        secondaryText = "Google suggestion",
+                        targetInput = trimmed,
+                        insertText = trimmed
+                    )
+                )
+            }
+        }
+
         ranked.sortedByDescending { it.first }.forEach { (_, suggestion) ->
-            val key = if (suggestion.kind == SuggestionKind.SEARCH_HISTORY) "q:${suggestion.primaryText}" else "u:${suggestion.targetInput}"
+            val key = when (suggestion.kind) {
+                SuggestionKind.SEARCH_HISTORY, SuggestionKind.GOOGLE_SUGGEST -> "q:${suggestion.primaryText}"
+                else -> "u:${suggestion.targetInput}"
+            }
             addUnique(key, suggestion)
         }
 

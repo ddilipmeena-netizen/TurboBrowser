@@ -18,8 +18,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Campaign
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Newspaper
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
@@ -48,6 +50,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import com.turbobrowser.downloader.browser.NewsLanguage
 import com.turbobrowser.downloader.data.preferences.AppSettings
 import com.turbobrowser.downloader.data.preferences.SearchEngine
 import com.turbobrowser.downloader.ui.components.ConnectionCountSelector
@@ -75,9 +78,17 @@ fun SettingsScreen(
     onAutoSaveChange: (Boolean) -> Unit,
     onPickCustomFolder: () -> Unit,
     onSelectPresetFolder: (label: String) -> Unit,
+    onNewsEnabledChange: (Boolean) -> Unit,
+    onNewsLanguageChange: (NewsLanguage) -> Unit,
+    onSaveStartupAdConfig: (enabled: Boolean, clientId: String, slotId: String, pageUrl: String) -> Unit,
+    onPreviewStartupAd: () -> Unit,
     onOpenIncognitoTab: () -> Unit
 ) {
     var customDomainInput by remember { mutableStateOf("") }
+    var adEnabledDraft by remember(settings.startupAdEnabled) { mutableStateOf(settings.startupAdEnabled) }
+    var adClientDraft by remember(settings.adSenseClientId) { mutableStateOf(settings.adSenseClientId) }
+    var adSlotDraft by remember(settings.adSenseSlotId) { mutableStateOf(settings.adSenseSlotId) }
+    var adPageUrlDraft by remember(settings.startupAdPageUrl) { mutableStateOf(settings.startupAdPageUrl) }
 
     Column(
         modifier = Modifier
@@ -88,7 +99,7 @@ fun SettingsScreen(
             Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
                 Text("Turbo Settings", style = MaterialTheme.typography.titleLarge)
                 Text(
-                    "Download folder, auto-save, parallel connections, ad block & redirect guard",
+                    "News language, startup ad, download folder, speed & privacy",
                     style = MaterialTheme.typography.bodySmall
                 )
             }
@@ -144,6 +155,108 @@ fun SettingsScreen(
                             Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp), tint = Color.White)
                             Spacer(Modifier.width(8.dp))
                             Text("Choose Custom Folder", color = Color.White)
+                        }
+                    }
+                }
+            }
+
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                    shape = RoundedCornerShape(16.dp)
+                ) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.Newspaper, contentDescription = null, tint = CyanTurbo, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Latest News", style = MaterialTheme.typography.titleMedium, color = CyanTurbo)
+                        }
+                        SettingsSwitchRow(
+                            title = "Show Latest News on Home",
+                            subtitle = "Displays top India headlines from Google News RSS on the browser home screen",
+                            checked = settings.newsEnabled,
+                            onCheckedChange = onNewsEnabledChange
+                        )
+                        Text("News Language", style = MaterialTheme.typography.titleMedium)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            NewsLanguage.entries.forEach { language ->
+                                FilterChip(
+                                    selected = settings.newsLanguage == language,
+                                    onClick = { onNewsLanguageChange(language) },
+                                    label = { Text(language.label) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = CyanTurbo.copy(alpha = 0.2f),
+                                        selectedLabelColor = CyanTurbo
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                    shape = RoundedCornerShape(16.dp)
+                ) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.Campaign, contentDescription = null, tint = Color(0xFFF59E0B), modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Startup Ad (AdSense)", style = MaterialTheme.typography.titleMedium, color = Color(0xFFF59E0B))
+                        }
+                        SettingsSwitchRow(
+                            title = "Show Once on Browser Launch",
+                            subtitle = "Shows your configured ad popup once per app launch with an instant Close button",
+                            checked = adEnabledDraft,
+                            onCheckedChange = { adEnabledDraft = it }
+                        )
+                        OutlinedTextField(
+                            value = adClientDraft,
+                            onValueChange = { adClientDraft = it },
+                            label = { Text("Publisher ID (ca-pub-...)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = adSlotDraft,
+                            onValueChange = { adSlotDraft = it },
+                            label = { Text("Ad Slot ID (numbers)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = adPageUrlDraft,
+                            onValueChange = { adPageUrlDraft = it },
+                            label = { Text("Optional Hosted Ad Page URL (https://...)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Text(
+                            text = "Note: If you enter a Hosted Ad Page URL, it loads directly; otherwise your AdSense IDs are used. For native Android apps, Google AdMob (ca-app-pub-...) is officially supported instead of web AdSense JS.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = {
+                                    onSaveStartupAdConfig(adEnabledDraft, adClientDraft, adSlotDraft, adPageUrlDraft)
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = CyanTurbo),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Save Ad Settings", color = Color.White)
+                            }
+                            OutlinedButton(
+                                onClick = onPreviewStartupAd,
+                                enabled = settings.hasStartupAdConfig
+                            ) {
+                                Text("Preview")
+                            }
                         }
                     }
                 }

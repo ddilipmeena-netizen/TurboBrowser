@@ -65,6 +65,7 @@ import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.NorthWest
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shield
@@ -75,8 +76,11 @@ import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -116,6 +120,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.turbobrowser.downloader.browser.AdBlocker
+import com.turbobrowser.downloader.browser.NewsArticle
+import com.turbobrowser.downloader.browser.NewsLanguage
 import com.turbobrowser.downloader.browser.RedirectGuard
 import com.turbobrowser.downloader.browser.SuggestionKind
 import com.turbobrowser.downloader.browser.UrlSuggestionEngine
@@ -175,6 +181,12 @@ fun BrowserScreen(
     historyItems: List<HistoryEntity>,
     searchHistoryItems: List<SearchHistoryEntity>,
     searchEngineName: String,
+    googleSuggestions: List<String>,
+    newsEnabled: Boolean,
+    newsLanguage: NewsLanguage,
+    newsArticles: List<NewsArticle>,
+    newsLoading: Boolean,
+    newsError: String?,
     downloads: List<DownloadWithSegments>,
     refreshMode: RefreshModeState?,
     desktopUserAgent: Boolean,
@@ -185,6 +197,10 @@ fun BrowserScreen(
     customBlockedDomains: Set<String>,
     defaultConnections: Int,
     pendingNavCommand: SharedFlow<Pair<String, String>>,
+    onAddressQueryChanged: (String, Boolean) -> Unit,
+    onClearGoogleSuggestions: () -> Unit,
+    onNewsLanguageChange: (NewsLanguage) -> Unit,
+    onRefreshNews: () -> Unit,
     onNavigate: (String) -> Unit,
     onNewTab: (incognito: Boolean) -> Unit,
     onSelectTab: (String) -> Unit,
@@ -240,7 +256,17 @@ fun BrowserScreen(
     var showAddSpeedDial by remember { mutableStateOf(false) }
     var showManageCardsDialog by remember { mutableStateOf(false) }
 
-    val urlSuggestions = remember(isAddressFocused, addressText, searchHistoryItems, historyItems, bookmarks, speedDialItems, searchEngineName) {
+    val urlSuggestions = remember(
+        isAddressFocused,
+        addressText,
+        searchHistoryItems,
+        historyItems,
+        bookmarks,
+        speedDialItems,
+        searchEngineName,
+        googleSuggestions,
+        isIncognito
+    ) {
         if (!isAddressFocused) emptyList()
         else UrlSuggestionEngine.buildSuggestions(
             rawQuery = addressText,
@@ -249,7 +275,8 @@ fun BrowserScreen(
             bookmarks = bookmarks,
             speedDial = speedDialItems,
             searchEngineName = searchEngineName,
-            maxResults = 10
+            googleSuggestions = if (isIncognito) emptyList() else googleSuggestions,
+            maxResults = 12
         )
     }
 
@@ -583,6 +610,7 @@ fun BrowserScreen(
         when {
             isAddressFocused -> {
                 isAddressFocused = false
+                onClearGoogleSuggestions()
                 focusManager.clearFocus()
             }
             showMenuDrawer -> showMenuDrawer = false
@@ -732,7 +760,10 @@ fun BrowserScreen(
                                 }
                                 BasicTextField(
                                     value = addressText,
-                                    onValueChange = { addressText = it },
+                                    onValueChange = {
+                                        addressText = it
+                                        onAddressQueryChanged(it, isIncognito)
+                                    },
                                     singleLine = true,
                                     textStyle = MaterialTheme.typography.bodyMedium.copy(
                                         color = if (isIncognito) Color.White else palette.textPrimary,
@@ -744,6 +775,7 @@ fun BrowserScreen(
                                         onGo = {
                                             if (addressText.isNotBlank()) {
                                                 isAddressFocused = false
+                                                onClearGoogleSuggestions()
                                                 focusManager.clearFocus()
                                                 onNavigate(addressText)
                                             }
@@ -755,7 +787,13 @@ fun BrowserScreen(
                                 )
                             }
                             if (addressText.isNotEmpty() && (!isHome || isAddressFocused)) {
-                                IconButton(onClick = { addressText = "" }, modifier = Modifier.size(28.dp)) {
+                                IconButton(
+                                    onClick = {
+                                        addressText = ""
+                                        onClearGoogleSuggestions()
+                                    },
+                                    modifier = Modifier.size(28.dp)
+                                ) {
                                     Icon(Icons.Rounded.Close, contentDescription = "Clear", tint = palette.textSecondary, modifier = Modifier.size(16.dp))
                                 }
                             } else {
@@ -801,6 +839,7 @@ fun BrowserScreen(
                                                 .clickable {
                                                     addressText = suggestion.targetInput
                                                     isAddressFocused = false
+                                                    onClearGoogleSuggestions()
                                                     focusManager.clearFocus()
                                                     onNavigate(suggestion.targetInput)
                                                 }
@@ -809,6 +848,7 @@ fun BrowserScreen(
                                         ) {
                                             when (suggestion.kind) {
                                                 SuggestionKind.SEARCH_HISTORY -> Icon(Icons.Rounded.History, contentDescription = null, tint = Color(0xFFF59E0B), modifier = Modifier.size(19.dp))
+                                                SuggestionKind.GOOGLE_SUGGEST -> Icon(Icons.Rounded.Search, contentDescription = null, tint = Color(0xFF4285F4), modifier = Modifier.size(19.dp))
                                                 SuggestionKind.BROWSING_HISTORY -> Icon(Icons.Rounded.Language, contentDescription = null, tint = palette.primary, modifier = Modifier.size(19.dp))
                                                 SuggestionKind.BOOKMARK -> Icon(Icons.Rounded.Bookmark, contentDescription = null, tint = Color(0xFF00C9A7), modifier = Modifier.size(19.dp))
                                                 SuggestionKind.SPEED_DIAL -> Box(
@@ -858,7 +898,10 @@ fun BrowserScreen(
                                                 }
                                             }
                                             IconButton(
-                                                onClick = { addressText = suggestion.insertText },
+                                                onClick = {
+                                                    addressText = suggestion.insertText
+                                                    onAddressQueryChanged(suggestion.insertText, isIncognito)
+                                                },
                                                 modifier = Modifier.size(28.dp)
                                             ) {
                                                 Icon(Icons.Rounded.NorthWest, contentDescription = "Fill into bar", tint = palette.textSecondary, modifier = Modifier.size(16.dp))
@@ -973,6 +1016,13 @@ fun BrowserScreen(
                         speedDialItems = speedDialItems,
                         historyItems = historyItems,
                         expiredDownloadsCount = expiredDownloads.size,
+                        newsEnabled = newsEnabled,
+                        newsLanguage = newsLanguage,
+                        newsArticles = newsArticles,
+                        newsLoading = newsLoading,
+                        newsError = newsError,
+                        onNewsLanguageChange = onNewsLanguageChange,
+                        onRefreshNews = onRefreshNews,
                         onOpenUrl = onNavigate,
                         onOpenDownloads = onJumpToDownloads,
                         onOpenManageCards = { showManageCardsDialog = true },
@@ -1404,6 +1454,13 @@ private fun UcHomeScreen(
     speedDialItems: List<SpeedDialEntity>,
     historyItems: List<HistoryEntity>,
     expiredDownloadsCount: Int,
+    newsEnabled: Boolean,
+    newsLanguage: NewsLanguage,
+    newsArticles: List<NewsArticle>,
+    newsLoading: Boolean,
+    newsError: String?,
+    onNewsLanguageChange: (NewsLanguage) -> Unit,
+    onRefreshNews: () -> Unit,
     onOpenUrl: (String) -> Unit,
     onOpenDownloads: () -> Unit,
     onOpenManageCards: () -> Unit,
@@ -1660,6 +1717,144 @@ private fun UcHomeScreen(
                     Icon(Icons.Rounded.Tune, contentDescription = null, tint = textColor.copy(alpha = 0.85f), modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
                     Text("Manage Cards", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = textColor.copy(alpha = 0.85f))
+                }
+            }
+        }
+
+        // Latest News section (English / Hindi toggle)
+        if (!isIncognito && newsEnabled) {
+            item {
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .width(3.5.dp)
+                                .height(16.dp)
+                                .rotate(14f)
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(palette.primary)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "Latest News",
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontStyle = FontStyle.Italic,
+                            color = textColor
+                        )
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        NewsLanguage.entries.forEach { lang ->
+                            FilterChip(
+                                selected = newsLanguage == lang,
+                                onClick = { if (newsLanguage != lang) onNewsLanguageChange(lang) },
+                                label = { Text(lang.label, fontSize = 11.sp) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = palette.primary.copy(alpha = 0.16f),
+                                    selectedLabelColor = palette.primary
+                                ),
+                                modifier = Modifier.height(30.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = onRefreshNews,
+                            enabled = !newsLoading,
+                            modifier = Modifier.size(30.dp)
+                        ) {
+                            Icon(
+                                Icons.Rounded.Refresh,
+                                contentDescription = "Refresh news",
+                                tint = mutedColor,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            when {
+                newsLoading && newsArticles.isEmpty() -> {
+                    item {
+                        Box(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 20.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.5.dp, color = palette.primary)
+                        }
+                    }
+                }
+                newsError != null && newsArticles.isEmpty() -> {
+                    item {
+                        Surface(
+                            color = palette.card,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = newsError,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = mutedColor,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(onClick = onRefreshNews) {
+                                    Text("Retry", color = palette.primary)
+                                }
+                            }
+                        }
+                    }
+                }
+                else -> {
+                    items(newsArticles, key = { it.url }) { article ->
+                        Surface(
+                            color = palette.surface,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(1.dp, palette.outline.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
+                                .clickable { onOpenUrl(article.url) }
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = article.title,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = textColor,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    lineHeight = 19.sp
+                                )
+                                val meta = if (article.publishedAt.isNotBlank()) {
+                                    "${article.source} • ${article.publishedAt}"
+                                } else {
+                                    article.source
+                                }
+                                Text(
+                                    text = meta,
+                                    fontSize = 11.sp,
+                                    color = mutedColor,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                    item { Spacer(Modifier.height(10.dp)) }
                 }
             }
         }
