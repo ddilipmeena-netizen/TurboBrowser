@@ -30,10 +30,33 @@ jobs:
           gradle-version: "8.8"
 
       - name: Run unit tests
-        run: gradle testDebugUnitTest --no-daemon
+        id: test_step
+        run: |
+          set -o pipefail
+          gradle testDebugUnitTest --no-daemon 2>&1 | tee test.log
 
       - name: Build Debug APK
-        run: gradle assembleDebug --no-daemon
+        id: build_step
+        run: |
+          set -o pipefail
+          gradle assembleDebug --no-daemon 2>&1 | tee build.log
+
+      - name: Report failure log to commit comment
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          LOG_FILE="test.log"
+          if [ -f build.log ] && [ "${{ steps.test_step.outcome }}" = "success" ]; then
+            LOG_FILE="build.log"
+          fi
+          TAIL_OUT=$(tail -n 120 "$LOG_FILE" 2>/dev/null || echo "No log file found")
+          python3 -c '
+          import json, os, sys
+          body = "### Build failed\n```text\n" + sys.stdin.read()[-60000:] + "\n```"
+          print(json.dumps({"body": body}))
+          ' <<< "$TAIL_OUT" > comment.json
+          gh api -X POST "repos/${{ github.repository }}/commits/${{ github.sha }}/comments" --input comment.json || true
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
