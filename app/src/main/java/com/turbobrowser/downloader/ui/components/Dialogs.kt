@@ -118,9 +118,16 @@ fun ConfirmDownloadDialog(
     onDismiss: () -> Unit,
     onConfirm: (fileName: String, connections: Int, sourcePageUrl: String?) -> Unit
 ) {
-    var fileName by remember(pending.suggestedFileName) { mutableStateOf(pending.suggestedFileName) }
+    var fileName by remember(pending.url) { mutableStateOf(pending.suggestedFileName) }
+    var userEditedName by remember(pending.url) { mutableStateOf(false) }
     var connections by remember(defaultConnections) { mutableStateOf(defaultConnections) }
-    var pageUrl by remember(pending.pageUrl) { mutableStateOf(pending.pageUrl.orEmpty()) }
+    var pageUrl by remember(pending.url) { mutableStateOf(pending.pageUrl.orEmpty()) }
+
+    androidx.compose.runtime.LaunchedEffect(pending.suggestedFileName) {
+        if (!userEditedName && pending.suggestedFileName.isNotBlank()) {
+            fileName = pending.suggestedFileName
+        }
+    }
 
     AlertDialog(
         containerColor = MaterialTheme.colorScheme.surfaceVariant,
@@ -144,8 +151,14 @@ fun ConfirmDownloadDialog(
                 }
                 OutlinedTextField(
                     value = fileName,
-                    onValueChange = { fileName = it },
+                    onValueChange = {
+                        userEditedName = true
+                        fileName = it
+                    },
                     label = { Text("File name") },
+                    supportingText = if (pending.isResolvingName) {
+                        { Text("Finding real file name from server…", color = CyanTurbo) }
+                    } else null,
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )

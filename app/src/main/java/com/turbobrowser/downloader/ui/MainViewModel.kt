@@ -88,7 +88,8 @@ data class PendingDownloadConfirmation(
     val mimeType: String?,
     val contentLength: Long,
     val userAgent: String?,
-    val cookies: String?
+    val cookies: String?,
+    val isResolvingName: Boolean = false
 )
 
 data class PendingRefreshDecision(
@@ -692,16 +693,58 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        val fileName = UrlProber.guessFileName(resolvedUrl, contentDisposition, mimeType)
+        val initialName = UrlProber.chooseBestFileName(
+            existingName = UrlProber.guessFileName(resolvedUrl, contentDisposition, mimeType),
+            probedName = UrlProber.guessFileName(url, contentDisposition, mimeType),
+            mimeType = mimeType
+        )
+        val shouldResolve = UrlProber.isGenericFileName(initialName) || contentLength <= 0L
+        val cleanPageUrl = pageUrl?.takeIf { it != BrowserTab.HOME_URL }
         _pendingDownload.value = PendingDownloadConfirmation(
             url = resolvedUrl,
-            suggestedFileName = fileName,
-            pageUrl = pageUrl?.takeIf { it != BrowserTab.HOME_URL },
+            suggestedFileName = initialName,
+            pageUrl = cleanPageUrl,
             mimeType = mimeType,
             contentLength = contentLength,
             userAgent = userAgent,
-            cookies = cookies
+            cookies = cookies,
+            isResolvingName = shouldResolve
         )
+
+        if (shouldResolve) {
+            viewModelScope.launch {
+                val probe = withContext(Dispatchers.IO) {
+                    runCatching {
+                        UrlProber(sharedHttpClient).probe(
+                            url = resolvedUrl,
+                            userAgent = userAgent,
+                            referer = cleanPageUrl,
+                            cookies = cookies,
+                            expectedMimeType = mimeType
+                        )
+                    }.getOrNull()
+                }
+                _pendingDownload.update { current ->
+                    if (current == null || current.url != resolvedUrl) {
+                        current
+                    } else if (probe != null && !probe.isExpired) {
+                        val bestName = UrlProber.chooseBestFileName(
+                            existingName = current.suggestedFileName,
+                            probedName = probe.fileName,
+                            mimeType = probe.mimeType ?: current.mimeType
+                        )
+                        current.copy(
+                            suggestedFileName = bestName,
+                            mimeType = probe.mimeType ?: current.mimeType,
+                            contentLength = if (probe.totalBytes > 0L) probe.totalBytes else current.contentLength,
+                            isResolvingName = false
+                        )
+                    } else {
+                        current.copy(isResolvingName = false)
+                    }
+                }
+            }
+        }
     }
 
     fun dismissPendingDownload() {

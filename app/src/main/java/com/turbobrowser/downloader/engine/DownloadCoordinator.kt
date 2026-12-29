@@ -511,8 +511,13 @@ class DownloadCoordinator(
                         return
                     }
 
+                    val chosenName = UrlProber.chooseBestFileName(
+                        existingName = task.fileName,
+                        probedName = probe.fileName,
+                        mimeType = probe.mimeType ?: task.mimeType
+                    )
                     val targetFile = if (existingSegments.isEmpty()) {
-                        resolveUniqueFile(getDownloadsDir(), probe.fileName.ifBlank { task.fileName })
+                        resolveUniqueFile(getDownloadsDir(), chosenName)
                     } else {
                         File(task.filePath)
                     }
