@@ -1091,7 +1091,7 @@ fun BrowserScreen(
                     val isSearchPage = activeTab.url.contains("/search?", ignoreCase = true) ||
                         activeTab.url.contains("?q=", ignoreCase = true)
 
-                    AnimatedVisibility(
+                    androidx.compose.animation.AnimatedVisibility(
                         visible = showLoadingOverlay,
                         enter = fadeIn(animationSpec = tween(60)),
                         exit = fadeOut(animationSpec = tween(180)),
