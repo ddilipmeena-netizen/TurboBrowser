@@ -18,6 +18,10 @@ import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -109,6 +113,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontStyle
@@ -286,6 +291,7 @@ fun BrowserScreen(
 
     val webViews = remember { mutableStateMapOf<String, WebView>() }
     val webViewIncognitoFlags = remember { mutableStateMapOf<String, Boolean>() }
+    val pageVisualReady = remember { mutableStateMapOf<String, Boolean>() }
 
     val expiredDownloads = remember(downloads) { downloads.filter { it.task.status == DownloadStatus.EXPIRED } }
     val activeDownloadsCount = remember(downloads) { downloads.count { it.task.status.isActive } }
@@ -329,6 +335,7 @@ fun BrowserScreen(
     fun destroyWebView(id: String) {
         val wv = webViews.remove(id) ?: return
         val wasIncognito = webViewIncognitoFlags.remove(id) == true
+        pageVisualReady.remove(id)
         if (wasIncognito) {
             runCatching {
                 wv.clearHistory()
@@ -342,7 +349,9 @@ fun BrowserScreen(
     fun getOrCreateWebView(tab: BrowserTab): WebView {
         return webViews.getOrPut(tab.id) {
             webViewIncognitoFlags[tab.id] = tab.isIncognito
+            val initialBg = if (tab.isIncognito) palette.incognitoBg else palette.background
             WebView(context).apply {
+                setBackgroundColor(initialBg.toArgb())
                 settings.apply {
                     javaScriptEnabled = true
                     javaScriptCanOpenWindowsAutomatically = true
@@ -436,10 +445,17 @@ fun BrowserScreen(
                     }
 
                     override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                        pageVisualReady[tab.id] = false
                         onUpdateTabMeta(tab.id, url, null, true, 10, true)
                     }
 
+                    override fun onPageCommitVisible(view: WebView?, url: String?) {
+                        super.onPageCommitVisible(view, url)
+                        pageVisualReady[tab.id] = true
+                    }
+
                     override fun onPageFinished(view: WebView?, url: String?) {
+                        pageVisualReady[tab.id] = true
                         onUpdateTabMeta(tab.id, url, view?.title, false, 100, false)
                         if (adBlockState && !RedirectGuard.isTrustedDownloadHost(url)) {
                             view?.evaluateJavascript(AdBlocker.COSMETIC_FILTER_JS, null)
@@ -452,6 +468,9 @@ fun BrowserScreen(
 
                 webChromeClient = object : WebChromeClient() {
                     override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                        if (newProgress >= 75) {
+                            pageVisualReady[tab.id] = true
+                        }
                         onUpdateTabMeta(tab.id, null, null, newProgress < 100, newProgress, false)
                     }
 
@@ -531,9 +550,17 @@ fun BrowserScreen(
         webViews.values.forEach { wv -> wv.settings.userAgentString = ua }
     }
 
+    LaunchedEffect(nightMode, palette.background, palette.incognitoBg) {
+        webViews.forEach { (id, wv) ->
+            val bg = if (webViewIncognitoFlags[id] == true) palette.incognitoBg else palette.background
+            wv.setBackgroundColor(bg.toArgb())
+        }
+    }
+
     LaunchedEffect(pendingNavCommand) {
         pendingNavCommand.collect { (tabId, targetUrl) ->
             if (targetUrl != BrowserTab.HOME_URL) {
+                pageVisualReady[tabId] = false
                 val targetTab = tabs.firstOrNull { it.id == tabId } ?: activeTab
                 getOrCreateWebView(targetTab).loadUrl(targetUrl)
             }
@@ -1008,8 +1035,8 @@ fun BrowserScreen(
                 }
             }
 
-            // Main Viewport: Clean UC Browser Home OR Live WebView
-            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            // Main Viewport: Clean UC Browser Home OR Live WebView with smooth loading screen
+            Box(modifier = Modifier.weight(1f).fillMaxWidth().background(screenBg)) {
                 if (isHome) {
                     UcHomeScreen(
                         isIncognito = isIncognito,
@@ -1034,20 +1061,115 @@ fun BrowserScreen(
                         }
                     )
                 } else {
-                    key(activeTab.id) {
-                        val webView = getOrCreateWebView(activeTab)
+                    val webView = key(activeTab.id) {
+                        val wv = getOrCreateWebView(activeTab)
                         LaunchedEffect(activeTab.id, activeTab.url) {
-                            if (webView.url.isNullOrBlank() && activeTab.url != BrowserTab.HOME_URL) {
-                                webView.loadUrl(activeTab.url)
+                            if (wv.url.isNullOrBlank() && activeTab.url != BrowserTab.HOME_URL) {
+                                pageVisualReady[activeTab.id] = false
+                                wv.loadUrl(activeTab.url)
                             }
                         }
                         AndroidView(
                             factory = {
-                                (webView.parent as? ViewGroup)?.removeView(webView)
-                                webView
+                                (wv.parent as? ViewGroup)?.removeView(wv)
+                                wv.setBackgroundColor(screenBg.toArgb())
+                                wv
+                            },
+                            update = {
+                                it.setBackgroundColor(screenBg.toArgb())
                             },
                             modifier = Modifier.fillMaxSize()
                         )
+                        wv
+                    }
+
+                    val showLoadingOverlay = pageVisualReady[activeTab.id] != true
+                    val displayHost = remember(activeTab.url) {
+                        RedirectGuard.extractHost(activeTab.url)
+                            ?: activeTab.url.removePrefix("https://").removePrefix("http://").substringBefore('/')
+                    }
+                    val isSearchPage = activeTab.url.contains("/search?", ignoreCase = true) ||
+                        activeTab.url.contains("?q=", ignoreCase = true)
+
+                    AnimatedVisibility(
+                        visible = showLoadingOverlay,
+                        enter = fadeIn(animationSpec = tween(60)),
+                        exit = fadeOut(animationSpec = tween(180)),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(screenBg),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                                modifier = Modifier.padding(horizontal = 28.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(48.dp),
+                                        color = accent,
+                                        trackColor = palette.elevated,
+                                        strokeWidth = 3.5.dp
+                                    )
+                                    Icon(
+                                        imageVector = if (isSearchPage) Icons.Rounded.Search else Icons.Rounded.Language,
+                                        contentDescription = null,
+                                        tint = accent,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                                Text(
+                                    text = if (isSearchPage) "Searching $searchEngineName…" else "Loading $displayHost…",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = if (isIncognito) Color.White else palette.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    textAlign = TextAlign.Center
+                                )
+                                Text(
+                                    text = activeTab.url,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = palette.textSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    textAlign = TextAlign.Center
+                                )
+                                val pct = activeTab.progress.coerceIn(5, 99)
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    LinearProgressIndicator(
+                                        progress = { pct / 100f },
+                                        modifier = Modifier
+                                            .width(170.dp)
+                                            .height(5.dp)
+                                            .clip(RoundedCornerShape(4.dp)),
+                                        color = accent,
+                                        trackColor = palette.elevated
+                                    )
+                                    Text(
+                                        text = "$pct%",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = palette.textSecondary
+                                    )
+                                }
+                                TextButton(
+                                    onClick = {
+                                        webView.stopLoading()
+                                        pageVisualReady[activeTab.id] = true
+                                        onGoHome()
+                                    }
+                                ) {
+                                    Text("Cancel", color = palette.textSecondary, fontSize = 12.sp)
+                                }
+                            }
+                        }
                     }
                 }
             }
