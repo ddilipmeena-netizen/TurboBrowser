@@ -44,6 +44,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkBorder
@@ -51,6 +52,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DesktopWindows
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Link
@@ -93,15 +95,20 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.turbobrowser.downloader.browser.AdBlocker
+import com.turbobrowser.downloader.browser.RedirectGuard
 import com.turbobrowser.downloader.data.model.BookmarkEntity
 import com.turbobrowser.downloader.data.model.DownloadStatus
 import com.turbobrowser.downloader.data.model.DownloadWithSegments
+import com.turbobrowser.downloader.data.model.HistoryEntity
 import com.turbobrowser.downloader.data.model.SpeedDialEntity
 import com.turbobrowser.downloader.engine.HttpClientProvider
 import com.turbobrowser.downloader.ui.BrowserTab
 import com.turbobrowser.downloader.ui.RefreshModeState
+import com.turbobrowser.downloader.ui.components.HistoryDialog
 import com.turbobrowser.downloader.ui.components.SpeedDialEditorDialog
+import com.turbobrowser.downloader.ui.components.TabHistoryEntry
 import com.turbobrowser.downloader.ui.theme.AmberExpired
+import com.turbobrowser.downloader.ui.theme.CoralError
 import com.turbobrowser.downloader.ui.theme.CyanTurbo
 import com.turbobrowser.downloader.ui.theme.EmeraldDone
 import com.turbobrowser.downloader.ui.theme.NavyCard
@@ -133,6 +140,7 @@ private fun looksLikeDirectDownload(url: String): Boolean {
     return ext.isNotEmpty() && ext in DOWNLOADABLE_EXTENSIONS
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun BrowserScreen(
@@ -140,10 +148,12 @@ fun BrowserScreen(
     activeTabId: String,
     speedDialItems: List<SpeedDialEntity>,
     bookmarks: List<BookmarkEntity>,
+    historyItems: List<HistoryEntity>,
     downloads: List<DownloadWithSegments>,
     refreshMode: RefreshModeState?,
     desktopUserAgent: Boolean,
     adBlockEnabled: Boolean,
+    redirectGuardEnabled: Boolean,
     customBlockedDomains: Set<String>,
     defaultConnections: Int,
     pendingNavCommand: SharedFlow<Pair<String, String>>,
@@ -155,8 +165,13 @@ fun BrowserScreen(
     onGoHome: () -> Unit,
     onToggleDesktopUa: () -> Unit,
     onToggleAdBlock: () -> Unit,
+    onBlockDomain: (String) -> Unit,
+    onPinCurrentSiteAsMain: (String) -> Unit,
+    onShowMessage: (String) -> Unit,
     onToggleBookmark: (title: String, url: String) -> Unit,
     onDeleteBookmark: (Long) -> Unit,
+    onDeleteHistoryEntry: (Long) -> Unit,
+    onClearAllHistory: () -> Unit,
     onAddSpeedDial: (title: String, url: String, colorHex: Long) -> Unit,
     onUpdateSpeedDial: (SpeedDialEntity, String, String, Long) -> Unit,
     onDeleteSpeedDial: (Long) -> Unit,
@@ -178,12 +193,15 @@ fun BrowserScreen(
         mutableStateOf(if (isHome) "" else activeTab.url)
     }
     var showTabSwitcher by remember { mutableStateOf(false) }
+    var showHistoryDialog by remember { mutableStateOf(false) }
+    var historyInitialThisTab by remember { mutableStateOf(false) }
     var editingSpeedDial by remember { mutableStateOf<SpeedDialEntity?>(null) }
     var showAddSpeedDial by remember { mutableStateOf(false) }
     var speedDialEditMode by remember { mutableStateOf(false) }
 
-    // Keep latest Ad Block config readable from background WebView threads.
+    // Keep latest Ad Block / Redirect Guard config readable from background WebView threads.
     val adBlockState by rememberUpdatedState(adBlockEnabled)
+    val redirectGuardState by rememberUpdatedState(redirectGuardEnabled)
     val customDomainsState by rememberUpdatedState(customBlockedDomains)
 
     val webViews = remember { mutableStateMapOf<String, WebView>() }
@@ -269,11 +287,22 @@ fun BrowserScreen(
                         if (scheme != "http" && scheme != "https") {
                             return true
                         }
-                        if (adBlockState && request.isForMainFrame &&
-                            AdBlocker.shouldBlock(target, isMainFrame = true, customBlockedDomains = customDomainsState)
-                        ) {
-                            mainHandler.post { onBlockedAd(tab.id) }
-                            return true
+                        if (request.isForMainFrame) {
+                            val decision = RedirectGuard.evaluateNavigation(
+                                currentUrl = view?.url,
+                                targetUrl = target,
+                                isHttpRedirect = request.isRedirect,
+                                adBlockEnabled = adBlockState,
+                                redirectGuardEnabled = redirectGuardState,
+                                customBlockedDomains = customDomainsState
+                            )
+                            if (decision.shouldBlock) {
+                                mainHandler.post {
+                                    onBlockedAd(tab.id)
+                                    decision.reason?.let { onShowMessage(it) }
+                                }
+                                return true
+                            }
                         }
                         if (looksLikeDirectDownload(target) && request.isForMainFrame) {
                             onDownloadIntercepted(
@@ -297,6 +326,9 @@ fun BrowserScreen(
                         onUpdateTabMeta(tab.id, url, view?.title, false, 100, false)
                         if (adBlockState) {
                             view?.evaluateJavascript(AdBlocker.COSMETIC_FILTER_JS, null)
+                        }
+                        if (redirectGuardState) {
+                            view?.evaluateJavascript(RedirectGuard.POPUP_AND_REDIRECT_GUARD_JS, null)
                         }
                     }
                 }
@@ -353,6 +385,50 @@ fun BrowserScreen(
     DisposableEffect(Unit) {
         onDispose {
             webViews.keys.toList().forEach { id -> destroyWebView(id) }
+        }
+    }
+
+    fun jumpBackToMainSite(tab: BrowserTab) {
+        val mainDomain = tab.mainSiteDomain ?: return
+        val fallbackUrl = tab.mainSiteUrl
+        val wv = webViews[tab.id]
+        if (wv != null) {
+            val list = wv.copyBackForwardList()
+            for (i in list.currentIndex - 1 downTo 0) {
+                val itemUrl = list.getItemAtIndex(i).url
+                if (RedirectGuard.baseDomain(itemUrl) == mainDomain) {
+                    wv.goBackOrForward(i - list.currentIndex)
+                    onShowMessage("Returned to $mainDomain")
+                    return
+                }
+            }
+            if (!fallbackUrl.isNullOrBlank()) {
+                wv.loadUrl(fallbackUrl)
+                onShowMessage("Returned to $mainDomain")
+                return
+            }
+        }
+        if (!fallbackUrl.isNullOrBlank()) {
+            onNavigate(fallbackUrl)
+        }
+    }
+
+    fun buildTabHistoryEntries(tab: BrowserTab): List<TabHistoryEntry> {
+        val wv = webViews[tab.id] ?: return emptyList()
+        val list = wv.copyBackForwardList()
+        if (list.size == 0) return emptyList()
+        val mainDomain = tab.mainSiteDomain
+        return (list.size - 1 downTo 0).map { i ->
+            val item = list.getItemAtIndex(i)
+            val dom = RedirectGuard.baseDomain(item.url)
+            TabHistoryEntry(
+                index = i,
+                title = item.title.orEmpty(),
+                url = item.url.orEmpty(),
+                domain = dom,
+                isCurrent = i == list.currentIndex,
+                isMainSite = mainDomain != null && dom == mainDomain
+            )
         }
     }
 
@@ -559,6 +635,70 @@ fun BrowserScreen(
             }
         }
 
+        // Cross-Site Redirect Recovery Bar: jump straight back to your main website past 2-3 redirect hops!
+        if (!isHome && activeTab.isAwayFromMainSite && !activeTab.mainSiteDomain.isNullOrBlank()) {
+            val currentHost = RedirectGuard.extractHost(activeTab.url) ?: "other site"
+            Surface(
+                color = AmberExpired.copy(alpha = 0.16f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.WarningAmber,
+                        contentDescription = null,
+                        tint = AmberExpired,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Left ${activeTab.mainSiteDomain}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = AmberExpired,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "Now on $currentHost",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary,
+                            fontSize = 10.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    TextButton(
+                        onClick = { jumpBackToMainSite(activeTab) },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                    ) {
+                        Text("Back to Site", color = EmeraldDone, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                    }
+                    TextButton(
+                        onClick = {
+                            onBlockDomain(currentHost)
+                            jumpBackToMainSite(activeTab)
+                        },
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Icon(Icons.Rounded.Block, contentDescription = null, tint = CoralError, modifier = Modifier.size(13.dp))
+                        Spacer(Modifier.width(2.dp))
+                        Text("Block", color = CoralError, style = MaterialTheme.typography.labelSmall)
+                    }
+                    TextButton(
+                        onClick = { onPinCurrentSiteAsMain(activeTab.id) },
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Text("Stay", color = TextSecondary, style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+            }
+        }
+
         // Main Browser Viewport or Speed Dial Home
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             if (isHome) {
@@ -605,15 +745,31 @@ fun BrowserScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(
-                    onClick = { webViews[activeTab.id]?.goBack() },
-                    enabled = !isHome && webViews[activeTab.id]?.canGoBack() == true
+                // Back button: tap = back 1 page, long-press = jump past redirects (This Tab history)
+                val canGoBack = !isHome && webViews[activeTab.id]?.canGoBack() == true
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .combinedClickable(
+                            enabled = canGoBack,
+                            onClick = { webViews[activeTab.id]?.goBack() },
+                            onLongClick = {
+                                historyInitialThisTab = true
+                                showHistoryDialog = true
+                            }
+                        ),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                    Icon(
+                        Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = "Back (long-press for tab history)",
+                        tint = if (canGoBack) TextPrimary else TextSecondary.copy(alpha = 0.4f)
+                    )
                 }
                 IconButton(
                     onClick = { webViews[activeTab.id]?.goForward() },
@@ -629,6 +785,13 @@ fun BrowserScreen(
                     enabled = !isHome
                 ) {
                     Icon(Icons.Rounded.Refresh, contentDescription = "Reload")
+                }
+                // History button (This Tab redirect-skipping stack + All History)
+                IconButton(onClick = {
+                    historyInitialThisTab = !isHome
+                    showHistoryDialog = true
+                }) {
+                    Icon(Icons.Rounded.History, contentDescription = "History")
                 }
                 // One-tap Incognito Tab shortcut
                 IconButton(onClick = { onNewTab(true) }) {
@@ -784,6 +947,35 @@ fun BrowserScreen(
                 editingSpeedDial = null
                 onDeleteSpeedDial(item.id)
             }
+        )
+    }
+
+    if (showHistoryDialog) {
+        val tabEntries = remember(activeTab.id, activeTab.url, showHistoryDialog) {
+            buildTabHistoryEntries(activeTab)
+        }
+        HistoryDialog(
+            initialShowThisTab = historyInitialThisTab,
+            mainSiteDomain = activeTab.mainSiteDomain,
+            tabEntries = tabEntries,
+            allHistory = historyItems,
+            onDismiss = { showHistoryDialog = false },
+            onJumpToTabIndex = { targetIdx ->
+                val wv = webViews[activeTab.id]
+                if (wv != null) {
+                    val list = wv.copyBackForwardList()
+                    if (targetIdx in 0 until list.size) {
+                        wv.goBackOrForward(targetIdx - list.currentIndex)
+                    }
+                }
+            },
+            onOpenUrl = onNavigate,
+            onBlockDomain = { host ->
+                onBlockDomain(host)
+                jumpBackToMainSite(activeTab)
+            },
+            onDeleteHistoryEntry = onDeleteHistoryEntry,
+            onClearAllHistory = onClearAllHistory
         )
     }
 }

@@ -70,8 +70,10 @@ fun SettingsScreen(
     onSearchEngineChange: (SearchEngine) -> Unit,
     onAutoResumeRefreshChange: (Boolean) -> Unit,
     onAdBlockChange: (Boolean) -> Unit,
+    onRedirectGuardChange: (Boolean) -> Unit,
     onAddCustomBlockedDomain: (String) -> Unit,
     onRemoveCustomBlockedDomain: (String) -> Unit,
+    onClearHistory: () -> Unit,
     onOpenIncognitoTab: () -> Unit
 ) {
     var customDomainInput by remember { mutableStateOf("") }
@@ -85,7 +87,7 @@ fun SettingsScreen(
             Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
                 Text("Turbo Settings", style = MaterialTheme.typography.titleLarge)
                 Text(
-                    "Tune parallel connections, ad blocking, privacy, and link-refresh behavior",
+                    "Tune parallel connections, ad blocking, redirect guard, and link-refresh behavior",
                     style = MaterialTheme.typography.bodySmall
                 )
             }
@@ -105,7 +107,7 @@ fun SettingsScreen(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(Icons.Rounded.Shield, contentDescription = null, tint = EmeraldDone, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Privacy & Ad Block", style = MaterialTheme.typography.titleMedium, color = EmeraldDone)
+                            Text("Privacy, Ad Block & Redirect Guard", style = MaterialTheme.typography.titleMedium, color = EmeraldDone)
                         }
                         SettingsSwitchRow(
                             title = "Ad & Tracker Blocker",
@@ -113,18 +115,35 @@ fun SettingsScreen(
                             checked = settings.adBlockEnabled,
                             onCheckedChange = onAdBlockChange
                         )
-                        OutlinedButton(
-                            onClick = onOpenIncognitoTab,
-                            modifier = Modifier.fillMaxWidth()
+                        SettingsSwitchRow(
+                            title = "Redirect Guard (Anti-Hijack)",
+                            subtitle = "Blocks popup/overlay redirect traps & shows one-tap 'Back to Site' past multi-click redirects",
+                            checked = settings.redirectGuardEnabled,
+                            onCheckedChange = onRedirectGuardChange
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(
-                                Icons.Rounded.VisibilityOff,
-                                contentDescription = null,
-                                tint = Color(0xFFC084FC),
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text("Open New Incognito Tab", color = Color(0xFFC084FC))
+                            OutlinedButton(
+                                onClick = onOpenIncognitoTab,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    Icons.Rounded.VisibilityOff,
+                                    contentDescription = null,
+                                    tint = Color(0xFFC084FC),
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text("Incognito", color = Color(0xFFC084FC))
+                            }
+                            OutlinedButton(
+                                onClick = onClearHistory,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Clear History", color = Color(0xFFF87171))
+                            }
                         }
 
                         Text("Custom Blocked Domains", style = MaterialTheme.typography.titleMedium)

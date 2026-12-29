@@ -112,3 +112,14 @@ object DefaultSpeedDial {
     )
 }
 
+@Entity(tableName = "browsing_history")
+data class HistoryEntity(
+    @PrimaryKey(autoGenerate = true)
+    val id: Long = 0L,
+    val title: String,
+    val url: String,
+    val domain: String,
+    val visitedAt: Long = System.currentTimeMillis()
+)
+
+

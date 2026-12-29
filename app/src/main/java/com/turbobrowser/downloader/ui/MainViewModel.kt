@@ -5,10 +5,12 @@ import android.webkit.CookieManager
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.turbobrowser.downloader.TurboBrowserApp
+import com.turbobrowser.downloader.browser.RedirectGuard
 import com.turbobrowser.downloader.data.model.BookmarkEntity
 import com.turbobrowser.downloader.data.model.DefaultSpeedDial
 import com.turbobrowser.downloader.data.model.DownloadTaskEntity
 import com.turbobrowser.downloader.data.model.DownloadWithSegments
+import com.turbobrowser.downloader.data.model.HistoryEntity
 import com.turbobrowser.downloader.data.model.SpeedDialEntity
 import com.turbobrowser.downloader.data.preferences.AppSettings
 import com.turbobrowser.downloader.data.preferences.SearchEngine
@@ -39,8 +41,17 @@ data class BrowserTab(
     val isLoading: Boolean = false,
     val progress: Int = 0,
     val isIncognito: Boolean = false,
-    val blockedAdsCount: Int = 0
+    val blockedAdsCount: Int = 0,
+    val mainSiteUrl: String? = null,
+    val mainSiteDomain: String? = null
 ) {
+    val isAwayFromMainSite: Boolean
+        get() {
+            if (url == HOME_URL || mainSiteDomain.isNullOrBlank()) return false
+            val currentDomain = RedirectGuard.baseDomain(url) ?: return false
+            return currentDomain != mainSiteDomain
+        }
+
     companion object {
         const val HOME_URL = "about:turbo-home"
     }
@@ -78,6 +89,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val settingsRepo = app.settingsRepository
     private val bookmarkDao = app.database.bookmarkDao()
     private val speedDialDao = app.database.speedDialDao()
+    private val historyDao = app.database.historyDao()
 
     val settings: StateFlow<AppSettings> = settingsRepo.settingsFlow.stateIn(
         scope = viewModelScope,
@@ -98,6 +110,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     )
 
     val speedDialItems: StateFlow<List<SpeedDialEntity>> = speedDialDao.observeAll().stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = emptyList()
+    )
+
+    val historyItems: StateFlow<List<HistoryEntity>> = historyDao.observeRecent().stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
         initialValue = emptyList()
@@ -213,8 +231,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun navigateActiveTab(input: String) {
         val resolved = resolveUrlOrSearch(input, settings.value.searchEngine)
         val tabId = _activeBrowserTabId.value
+        val base = RedirectGuard.baseDomain(resolved)
         _browserTabs.update { list ->
-            list.map { if (it.id == tabId) it.copy(url = resolved, blockedAdsCount = 0) else it }
+            list.map {
+                if (it.id == tabId) {
+                    it.copy(
+                        url = resolved,
+                        blockedAdsCount = 0,
+                        mainSiteUrl = if (resolved.startsWith("http", true)) resolved else it.mainSiteUrl,
+                        mainSiteDomain = base ?: it.mainSiteDomain
+                    )
+                } else it
+            }
         }
         _pendingNavCommand.tryEmit(tabId to resolved)
     }
@@ -227,18 +255,79 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         progress: Int? = null,
         resetBlockedCount: Boolean = false
     ) {
+        var shouldRecord: Triple<String, String, String>? = null
         _browserTabs.update { list ->
             list.map { tab ->
                 if (tab.id != tabId) tab
-                else tab.copy(
-                    url = url ?: tab.url,
-                    title = title?.takeIf { it.isNotBlank() } ?: tab.title,
-                    isLoading = isLoading ?: tab.isLoading,
-                    progress = progress ?: tab.progress,
-                    blockedAdsCount = if (resetBlockedCount) 0 else tab.blockedAdsCount
-                )
+                else {
+                    val effectiveUrl = url ?: tab.url
+                    val effectiveTitle = title?.takeIf { it.isNotBlank() } ?: tab.title
+                    val newDomain = RedirectGuard.baseDomain(effectiveUrl)
+                    val isHttp = effectiveUrl.startsWith("http://", true) || effectiveUrl.startsWith("https://", true)
+
+                    // Update mainSiteUrl when still on the same website (or if no main site pinned yet).
+                    val pinDomain = tab.mainSiteDomain ?: if (isHttp) newDomain else null
+                    val pinUrl = when {
+                        !isHttp -> tab.mainSiteUrl
+                        tab.mainSiteDomain == null -> effectiveUrl
+                        newDomain != null && newDomain == tab.mainSiteDomain -> effectiveUrl
+                        else -> tab.mainSiteUrl
+                    }
+
+                    // Record browsing history when page finishes loading in non-Incognito mode.
+                    if (isLoading == false && isHttp && !tab.isIncognito && newDomain != null) {
+                        shouldRecord = Triple(effectiveTitle.ifBlank { effectiveUrl }, effectiveUrl, newDomain)
+                    }
+
+                    tab.copy(
+                        url = effectiveUrl,
+                        title = effectiveTitle,
+                        isLoading = isLoading ?: tab.isLoading,
+                        progress = progress ?: tab.progress,
+                        blockedAdsCount = if (resetBlockedCount) 0 else tab.blockedAdsCount,
+                        mainSiteDomain = pinDomain,
+                        mainSiteUrl = pinUrl
+                    )
+                }
             }
         }
+        shouldRecord?.let { (hTitle, hUrl, hDomain) ->
+            viewModelScope.launch {
+                historyDao.recordVisit(title = hTitle, url = hUrl, domain = hDomain)
+            }
+        }
+    }
+
+    fun pinCurrentSiteAsMain(tabId: String) {
+        _browserTabs.update { list ->
+            list.map { tab ->
+                if (tab.id != tabId) tab
+                else {
+                    val base = RedirectGuard.baseDomain(tab.url)
+                    if (base != null) tab.copy(mainSiteDomain = base, mainSiteUrl = tab.url) else tab
+                }
+            }
+        }
+    }
+
+    fun showToast(message: String) {
+        _uiMessages.tryEmit(message)
+    }
+
+    fun deleteHistoryEntry(id: Long) {
+        viewModelScope.launch { historyDao.deleteById(id) }
+    }
+
+    fun clearAllHistory() {
+        viewModelScope.launch {
+            historyDao.deleteAll()
+            _uiMessages.emit("Browsing history cleared")
+        }
+    }
+
+    fun setRedirectGuardEnabled(enabled: Boolean) = viewModelScope.launch {
+        settingsRepo.setRedirectGuardEnabled(enabled)
+        _uiMessages.emit(if (enabled) "Redirect Guard enabled" else "Redirect Guard disabled")
     }
 
     fun incrementBlockedAds(tabId: String) {
@@ -259,7 +348,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         title = if (it.isIncognito) "Incognito" else "Speed Dial",
                         isLoading = false,
                         progress = 0,
-                        blockedAdsCount = 0
+                        blockedAdsCount = 0,
+                        mainSiteUrl = null,
+                        mainSiteDomain = null
                     )
                 } else it
             }

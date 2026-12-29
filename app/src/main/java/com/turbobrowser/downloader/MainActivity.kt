@@ -76,6 +76,7 @@ class MainActivity : ComponentActivity() {
                 val downloads by viewModel.downloads.collectAsStateWithLifecycle()
                 val speedDialItems by viewModel.speedDialItems.collectAsStateWithLifecycle()
                 val bookmarks by viewModel.bookmarks.collectAsStateWithLifecycle()
+                val historyItems by viewModel.historyItems.collectAsStateWithLifecycle()
                 val browserTabs by viewModel.browserTabs.collectAsStateWithLifecycle()
                 val activeBrowserTabId by viewModel.activeBrowserTabId.collectAsStateWithLifecycle()
                 val refreshMode by viewModel.refreshMode.collectAsStateWithLifecycle()
@@ -164,10 +165,12 @@ class MainActivity : ComponentActivity() {
                                 activeTabId = activeBrowserTabId,
                                 speedDialItems = speedDialItems,
                                 bookmarks = bookmarks,
+                                historyItems = historyItems,
                                 downloads = downloads,
                                 refreshMode = refreshMode,
                                 desktopUserAgent = settings.desktopUserAgent,
                                 adBlockEnabled = settings.adBlockEnabled,
+                                redirectGuardEnabled = settings.redirectGuardEnabled,
                                 customBlockedDomains = settings.customBlockedDomains,
                                 defaultConnections = settings.defaultConnections,
                                 pendingNavCommand = viewModel.pendingNavCommand,
@@ -179,8 +182,13 @@ class MainActivity : ComponentActivity() {
                                 onGoHome = viewModel::goHome,
                                 onToggleDesktopUa = { viewModel.setDesktopUserAgent(!settings.desktopUserAgent) },
                                 onToggleAdBlock = { viewModel.setAdBlockEnabled(!settings.adBlockEnabled) },
+                                onBlockDomain = viewModel::addCustomBlockedDomain,
+                                onPinCurrentSiteAsMain = viewModel::pinCurrentSiteAsMain,
+                                onShowMessage = viewModel::showToast,
                                 onToggleBookmark = viewModel::toggleBookmark,
                                 onDeleteBookmark = viewModel::deleteBookmark,
+                                onDeleteHistoryEntry = viewModel::deleteHistoryEntry,
+                                onClearAllHistory = viewModel::clearAllHistory,
                                 onAddSpeedDial = viewModel::addSpeedDial,
                                 onUpdateSpeedDial = viewModel::updateSpeedDial,
                                 onDeleteSpeedDial = viewModel::deleteSpeedDial,
@@ -219,8 +227,10 @@ class MainActivity : ComponentActivity() {
                                 onSearchEngineChange = viewModel::setSearchEngine,
                                 onAutoResumeRefreshChange = viewModel::setAutoResumeOnExactRefresh,
                                 onAdBlockChange = viewModel::setAdBlockEnabled,
+                                onRedirectGuardChange = viewModel::setRedirectGuardEnabled,
                                 onAddCustomBlockedDomain = viewModel::addCustomBlockedDomain,
                                 onRemoveCustomBlockedDomain = viewModel::removeCustomBlockedDomain,
+                                onClearHistory = viewModel::clearAllHistory,
                                 onOpenIncognitoTab = viewModel::openIncognitoTab
                             )
                         }

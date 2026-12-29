@@ -10,6 +10,7 @@ import com.turbobrowser.downloader.data.model.BookmarkEntity
 import com.turbobrowser.downloader.data.model.DownloadSegmentEntity
 import com.turbobrowser.downloader.data.model.DownloadStatus
 import com.turbobrowser.downloader.data.model.DownloadTaskEntity
+import com.turbobrowser.downloader.data.model.HistoryEntity
 import com.turbobrowser.downloader.data.model.SegmentStatus
 import com.turbobrowser.downloader.data.model.SpeedDialEntity
 import kotlinx.coroutines.flow.Flow
@@ -195,4 +196,29 @@ interface SpeedDialDao {
         insertAll(items)
     }
 }
+
+@Dao
+interface HistoryDao {
+    @Query("SELECT * FROM browsing_history ORDER BY visitedAt DESC LIMIT 200")
+    fun observeRecent(): Flow<List<HistoryEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(entry: HistoryEntity): Long
+
+    @Query("DELETE FROM browsing_history WHERE url = :url")
+    suspend fun deleteByUrl(url: String)
+
+    @Query("DELETE FROM browsing_history WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM browsing_history")
+    suspend fun deleteAll()
+
+    @Transaction
+    suspend fun recordVisit(title: String, url: String, domain: String, visitedAt: Long = System.currentTimeMillis()) {
+        deleteByUrl(url)
+        insert(HistoryEntity(title = title, url = url, domain = domain, visitedAt = visitedAt))
+    }
+}
+
 

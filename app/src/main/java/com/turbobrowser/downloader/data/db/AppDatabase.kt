@@ -12,6 +12,7 @@ import com.turbobrowser.downloader.data.model.BookmarkEntity
 import com.turbobrowser.downloader.data.model.DownloadSegmentEntity
 import com.turbobrowser.downloader.data.model.DownloadStatus
 import com.turbobrowser.downloader.data.model.DownloadTaskEntity
+import com.turbobrowser.downloader.data.model.HistoryEntity
 import com.turbobrowser.downloader.data.model.SegmentStatus
 import com.turbobrowser.downloader.data.model.SpeedDialEntity
 
@@ -36,9 +37,10 @@ class Converters {
         DownloadTaskEntity::class,
         DownloadSegmentEntity::class,
         BookmarkEntity::class,
-        SpeedDialEntity::class
+        SpeedDialEntity::class,
+        HistoryEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 @TypeConverters(Converters::class)
@@ -46,6 +48,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun downloadDao(): DownloadDao
     abstract fun bookmarkDao(): BookmarkDao
     abstract fun speedDialDao(): SpeedDialDao
+    abstract fun historyDao(): HistoryDao
 
     companion object {
         val MIGRATION_1_2 = object : Migration(1, 2) {
@@ -65,6 +68,22 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `browsing_history` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `url` TEXT NOT NULL,
+                        `domain` TEXT NOT NULL,
+                        `visitedAt` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         @Volatile
         private var INSTANCE: AppDatabase? = null
 
@@ -75,11 +94,12 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "turbo_browser.db"
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .build()
                     .also { INSTANCE = it }
             }
         }
     }
 }
+
 
