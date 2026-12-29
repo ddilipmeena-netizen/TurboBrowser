@@ -29,6 +29,8 @@ import java.security.MessageDigest
 import java.util.Random
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
 class MultiConnectionEngineTest {
@@ -49,7 +51,7 @@ class MultiConnectionEngineTest {
         tempDir.deleteRecursively()
     }
 
-    private class InMemoryPersistence : SegmentPersistence {
+    private class InMemoryPersistence(private val onSegmentDone: () -> Unit = {}) : SegmentPersistence {
         private val nextId = AtomicLong(1L)
         val segments = ConcurrentHashMap<Long, DownloadSegmentEntity>()
         val taskDownloaded = ConcurrentHashMap<Long, Long>()
@@ -82,6 +84,7 @@ class MultiConnectionEngineTest {
             segments.computeIfPresent(segmentId) { _, old ->
                 old.copy(currentByte = currentByte, status = status, lastError = lastError)
             }
+            if (status == SegmentStatus.COMPLETED) onSegmentDone()
         }
 
         override suspend fun updateTaskDownloaded(taskId: Long, downloadedBytes: Long) {
@@ -185,7 +188,7 @@ class MultiConnectionEngineTest {
     @Test
     fun `preserves partial progress on 403 link expire and resumes seamlessly with new signed link`() = runBlocking {
         val payload = generatePayload(1_200_000) // ~1.2 MB
-        val oldLinkExpired = AtomicBoolean(false)
+        val firstThreeCompleted = CountDownLatch(3)
         val oldRequestsServed = AtomicLong(0L)
         val bytesServedByNewLink = AtomicLong(0L)
 
@@ -193,10 +196,10 @@ class MultiConnectionEngineTest {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val path = request.path ?: ""
                 if (path.startsWith("/v1/video.mp4")) {
-                    // First 3 segments succeed, then token expires with HTTP 403!
+                    // Serve 3 segments, then wait until they finish persisting before expiring the token with HTTP 403.
                     val served = oldRequestsServed.incrementAndGet()
-                    if (served > 3 || oldLinkExpired.get()) {
-                        oldLinkExpired.set(true)
+                    if (served > 3) {
+                        firstThreeCompleted.await(5, TimeUnit.SECONDS)
                         return MockResponse()
                             .setResponseCode(403)
                             .setHeader("Content-Type", "text/plain")
@@ -226,7 +229,7 @@ class MultiConnectionEngineTest {
         val oldUrl = server.url("/v1/video.mp4?token=expired_soon").toString()
         val newUrl = server.url("/v2/video.mp4?token=fresh_token").toString()
         val client = HttpClientProvider.createClient()
-        val persistence = InMemoryPersistence()
+        val persistence = InMemoryPersistence(onSegmentDone = { firstThreeCompleted.countDown() })
         val outFile = File(tempDir, "video.mp4")
 
         val task = DownloadTaskEntity(
