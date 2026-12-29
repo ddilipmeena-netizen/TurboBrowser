@@ -1,0 +1,644 @@
+package com.turbobrowser.downloader.engine
+
+import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
+import com.turbobrowser.downloader.data.db.DownloadDao
+import com.turbobrowser.downloader.data.model.DownloadProgressSnapshot
+import com.turbobrowser.downloader.data.model.DownloadSegmentEntity
+import com.turbobrowser.downloader.data.model.DownloadStatus
+import com.turbobrowser.downloader.data.model.DownloadTaskEntity
+import com.turbobrowser.downloader.data.model.DownloadWithSegments
+import com.turbobrowser.downloader.data.model.SegmentStatus
+import com.turbobrowser.downloader.data.preferences.SettingsRepository
+import com.turbobrowser.downloader.service.DownloadService
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+
+sealed class CoordinatorEvent {
+    data class Toast(val message: String) : CoordinatorEvent()
+    data class DownloadExpired(val taskId: Long, val fileName: String, val reason: String) : CoordinatorEvent()
+    data class DownloadCompleted(val taskId: Long, val fileName: String) : CoordinatorEvent()
+}
+
+data class NewDownloadRequest(
+    val url: String,
+    val fileName: String? = null,
+    val pageUrl: String? = null,
+    val mimeType: String? = null,
+    val contentLength: Long = -1L,
+    val userAgent: String? = null,
+    val referer: String? = null,
+    val cookies: String? = null,
+    val connections: Int = 16
+)
+
+class DownloadCoordinator(
+    private val context: Context,
+    private val dao: DownloadDao,
+    private val settingsRepository: SettingsRepository,
+    private val okHttpClient: OkHttpClient
+) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val prober = UrlProber(okHttpClient)
+
+    private val persistence = object : SegmentPersistence {
+        override suspend fun replaceSegments(downloadId: Long, segments: List<DownloadSegmentEntity>): List<Long> =
+            dao.replaceSegments(downloadId, segments)
+
+        override suspend fun insertSegment(segment: DownloadSegmentEntity): Long =
+            dao.insertSegment(segment)
+
+        override suspend fun updateSegment(segment: DownloadSegmentEntity) =
+            dao.updateSegment(segment)
+
+        override suspend fun updateSegmentProgress(
+            segmentId: Long,
+            currentByte: Long,
+            status: SegmentStatus,
+            lastError: String?
+        ) = dao.updateSegmentProgress(segmentId, currentByte, status, lastError)
+
+        override suspend fun updateTaskDownloaded(taskId: Long, downloadedBytes: Long) {
+            val existing = dao.getTaskById(taskId) ?: return
+            dao.updateTaskState(
+                taskId = taskId,
+                status = if (existing.status == DownloadStatus.PROBING) DownloadStatus.DOWNLOADING else existing.status,
+                downloadedBytes = downloadedBytes,
+                errorMessage = existing.errorMessage,
+                expirationReason = existing.expirationReason,
+                httpStatusCode = existing.httpStatusCode
+            )
+        }
+    }
+
+    private val activeJobs = ConcurrentHashMap<Long, Job>()
+
+    private val _progressMap = MutableStateFlow<Map<Long, DownloadProgressSnapshot>>(emptyMap())
+    val progressMap: StateFlow<Map<Long, DownloadProgressSnapshot>> = _progressMap.asStateFlow()
+
+    private val _events = MutableSharedFlow<CoordinatorEvent>(extraBufferCapacity = 32)
+    val events: SharedFlow<CoordinatorEvent> = _events.asSharedFlow()
+
+    val downloadsFlow: Flow<List<DownloadWithSegments>> = combine(
+        dao.observeAllTasks(),
+        dao.observeAllSegments(),
+        _progressMap
+    ) { tasks, segments, progress ->
+        val segsByTask = segments.groupBy { it.downloadId }
+        tasks.map { task ->
+            DownloadWithSegments(
+                task = task,
+                segments = segsByTask[task.id].orEmpty(),
+                progress = progress[task.id]
+            )
+        }
+    }
+
+    init {
+        // Recover tasks left active when the process was terminated.
+        scope.launch {
+            val stuck = dao.getTasksByStatus(
+                listOf(DownloadStatus.DOWNLOADING, DownloadStatus.PROBING, DownloadStatus.QUEUED)
+            )
+            for (task in stuck) {
+                val segs = dao.getSegmentsForTask(task.id)
+                val downloaded = segs.sumOf { (it.currentByte - it.startByte).coerceAtLeast(0L) }
+                    .takeIf { segs.isNotEmpty() } ?: task.downloadedBytes
+                dao.updateTaskState(
+                    taskId = task.id,
+                    status = DownloadStatus.PAUSED,
+                    downloadedBytes = downloaded,
+                    errorMessage = null,
+                    expirationReason = task.expirationReason,
+                    httpStatusCode = task.httpStatusCode
+                )
+            }
+        }
+    }
+
+    fun getDownloadsDir(): File {
+        val base = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir
+        val dir = File(base, "TurboDownloads")
+        if (!dir.exists()) dir.mkdirs()
+        return dir
+    }
+
+    fun enqueue(request: NewDownloadRequest) {
+        scope.launch {
+            val desiredName = request.fileName?.takeIf { it.isNotBlank() }
+                ?.let { UrlProber.sanitizeFileName(it) }
+                ?: UrlProber.guessFileName(request.url, null, request.mimeType)
+            val targetFile = resolveUniqueFile(getDownloadsDir(), desiredName)
+
+            val task = DownloadTaskEntity(
+                fileName = targetFile.name,
+                downloadUrl = request.url.trim(),
+                pageUrl = request.pageUrl?.takeIf { it.isNotBlank() },
+                filePath = targetFile.absolutePath,
+                mimeType = request.mimeType,
+                totalBytes = request.contentLength,
+                userAgent = request.userAgent,
+                referer = request.referer ?: request.pageUrl,
+                cookies = request.cookies,
+                maxConnections = request.connections.coerceIn(1, 32),
+                status = DownloadStatus.QUEUED
+            )
+            val taskId = dao.insertTask(task)
+            _events.emit(CoordinatorEvent.Toast("Added ${task.fileName} (${task.maxConnections} connections)"))
+            scheduleQueue()
+            startServiceIfNeeded()
+        }
+    }
+
+    fun resume(taskId: Long) {
+        scope.launch {
+            val task = dao.getTaskById(taskId) ?: return@launch
+            if (activeJobs.containsKey(taskId)) return@launch
+            if (!canDownloadOnCurrentNetwork()) {
+                _events.emit(CoordinatorEvent.Toast("Wi-Fi only mode is enabled. Connect to Wi-Fi to resume."))
+                return@launch
+            }
+            dao.resetIncompleteSegments(taskId)
+            dao.updateTaskState(
+                taskId = taskId,
+                status = DownloadStatus.QUEUED,
+                downloadedBytes = task.downloadedBytes,
+                errorMessage = null,
+                expirationReason = null,
+                httpStatusCode = null
+            )
+            scheduleQueue()
+            startServiceIfNeeded()
+        }
+    }
+
+    fun pause(taskId: Long) {
+        scope.launch {
+            val job = activeJobs.remove(taskId)
+            if (job != null) {
+                job.cancel()
+                job.join()
+            }
+            _progressMap.update { it - taskId }
+            val task = dao.getTaskById(taskId) ?: return@launch
+            val segs = dao.getSegmentsForTask(taskId)
+            val downloaded = if (segs.isNotEmpty()) {
+                segs.sumOf { (it.currentByte - it.startByte).coerceAtLeast(0L) }
+            } else {
+                task.downloadedBytes
+            }
+            if (task.status != DownloadStatus.COMPLETED && task.status != DownloadStatus.EXPIRED) {
+                dao.updateTaskState(
+                    taskId = taskId,
+                    status = DownloadStatus.PAUSED,
+                    downloadedBytes = downloaded
+                )
+            }
+            scheduleQueue()
+        }
+    }
+
+    fun pauseAll() {
+        scope.launch {
+            val ids = activeJobs.keys.toList()
+            for (id in ids) {
+                pause(id)
+            }
+            val queued = dao.getTasksByStatus(listOf(DownloadStatus.QUEUED))
+            for (task in queued) {
+                dao.updateTaskState(task.id, DownloadStatus.PAUSED, task.downloadedBytes)
+            }
+        }
+    }
+
+    fun resumeAll() {
+        scope.launch {
+            val paused = dao.getTasksByStatus(listOf(DownloadStatus.PAUSED, DownloadStatus.FAILED))
+            for (task in paused) {
+                dao.resetIncompleteSegments(task.id)
+                dao.updateTaskState(task.id, DownloadStatus.QUEUED, task.downloadedBytes)
+            }
+            scheduleQueue()
+            startServiceIfNeeded()
+        }
+    }
+
+    fun delete(taskId: Long, deleteFile: Boolean) {
+        scope.launch {
+            activeJobs.remove(taskId)?.let { job ->
+                job.cancel()
+                job.join()
+            }
+            _progressMap.update { it - taskId }
+            val task = dao.getTaskById(taskId)
+            dao.deleteTaskById(taskId)
+            if (deleteFile && task != null) {
+                runCatching { File(task.filePath).delete() }
+            }
+            scheduleQueue()
+        }
+    }
+
+    fun updateConnectionCount(taskId: Long, connections: Int) {
+        scope.launch {
+            val task = dao.getTaskById(taskId) ?: return@launch
+            dao.updateTask(task.copy(maxConnections = connections.coerceIn(1, 32)))
+        }
+    }
+
+    suspend fun validateReplacementLink(
+        taskId: Long,
+        newUrl: String,
+        referer: String? = null,
+        cookies: String? = null,
+        userAgent: String? = null
+    ): RefreshValidationResult = withContext(Dispatchers.IO) {
+        val task = dao.getTaskById(taskId)
+            ?: return@withContext RefreshValidationResult.NetworkError("Download task not found")
+        val trimmed = newUrl.trim()
+        if (!trimmed.startsWith("http://", ignoreCase = true) && !trimmed.startsWith("https://", ignoreCase = true)) {
+            return@withContext RefreshValidationResult.NetworkError("Please enter a valid http:// or https:// URL")
+        }
+
+        val effectiveUa = userAgent ?: task.userAgent
+        val effectiveReferer = referer ?: task.referer ?: task.pageUrl
+        val effectiveCookies = cookies ?: task.cookies
+
+        val probe = runCatching {
+            prober.probe(
+                url = trimmed,
+                userAgent = effectiveUa,
+                referer = effectiveReferer,
+                cookies = effectiveCookies,
+                expectedMimeType = task.mimeType
+            )
+        }.getOrElse { ex ->
+            return@withContext RefreshValidationResult.NetworkError(ex.message ?: "Failed to probe new link")
+        }
+
+        RefreshValidator.validate(task, probe)
+    }
+
+    fun applyRefreshedLinkAndResume(
+        taskId: Long,
+        newUrl: String,
+        probe: ProbeResult,
+        referer: String? = null,
+        cookies: String? = null,
+        userAgent: String? = null,
+        restartFromZero: Boolean = false
+    ) {
+        scope.launch {
+            activeJobs.remove(taskId)?.let { job ->
+                job.cancel()
+                job.join()
+            }
+            val task = dao.getTaskById(taskId) ?: return@launch
+
+            if (restartFromZero) {
+                dao.deleteSegmentsForTask(taskId)
+                runCatching { File(task.filePath).delete() }
+                dao.updateTask(
+                    task.copy(
+                        downloadUrl = newUrl.trim(),
+                        referer = referer ?: task.referer ?: task.pageUrl,
+                        cookies = cookies ?: task.cookies,
+                        userAgent = userAgent ?: task.userAgent,
+                        totalBytes = probe.totalBytes,
+                        downloadedBytes = 0L,
+                        supportsRanges = probe.supportsRanges,
+                        mimeType = probe.mimeType ?: task.mimeType,
+                        eTag = probe.eTag,
+                        lastModified = probe.lastModified,
+                        refreshCount = task.refreshCount + 1,
+                        errorMessage = null,
+                        expirationReason = null,
+                        httpStatusCode = null,
+                        status = DownloadStatus.QUEUED,
+                        updatedAt = System.currentTimeMillis()
+                    )
+                )
+            } else {
+                dao.refreshTaskLink(
+                    taskId = taskId,
+                    newUrl = probe.finalUrl.ifBlank { newUrl.trim() },
+                    referer = referer ?: task.referer ?: task.pageUrl,
+                    cookies = cookies ?: task.cookies,
+                    userAgent = userAgent ?: task.userAgent,
+                    eTag = probe.eTag,
+                    lastModified = probe.lastModified,
+                    status = DownloadStatus.QUEUED
+                )
+                dao.resetIncompleteSegments(taskId)
+            }
+
+            _events.emit(
+                CoordinatorEvent.Toast(
+                    if (restartFromZero) "Restarting ${task.fileName} with new link"
+                    else "Link refreshed! Resuming ${task.fileName}..."
+                )
+            )
+            scheduleQueue()
+            startServiceIfNeeded()
+        }
+    }
+
+    private suspend fun scheduleQueue() {
+        val settings = settingsRepository.getCurrent()
+        if (!canDownloadOnCurrentNetwork()) return
+
+        val slots = (settings.maxConcurrentDownloads - activeJobs.size).coerceAtLeast(0)
+        if (slots == 0) return
+
+        val queued = dao.getTasksByStatus(listOf(DownloadStatus.QUEUED)).take(slots)
+        for (task in queued) {
+            if (activeJobs.containsKey(task.id)) continue
+            val job = scope.launch { runDownloadTask(task.id) }
+            activeJobs[task.id] = job
+            job.invokeOnCompletion {
+                activeJobs.remove(task.id)
+                _progressMap.update { it - task.id }
+                scope.launch { scheduleQueue() }
+            }
+        }
+        if (activeJobs.isNotEmpty()) {
+            startServiceIfNeeded()
+        }
+    }
+
+    private suspend fun runDownloadTask(taskId: Long) {
+        var task = dao.getTaskById(taskId) ?: return
+        val existingSegments = dao.getSegmentsForTask(taskId)
+        val settings = settingsRepository.getCurrent()
+
+        try {
+            val needsProbe = task.totalBytes <= 0L || existingSegments.isEmpty()
+            if (needsProbe) {
+                dao.updateTaskState(taskId, DownloadStatus.PROBING, task.downloadedBytes)
+                val probe = runCatching {
+                    prober.probe(
+                        url = task.downloadUrl,
+                        userAgent = task.userAgent,
+                        referer = task.referer ?: task.pageUrl,
+                        cookies = task.cookies,
+                        expectedMimeType = task.mimeType
+                    )
+                }.getOrElse { ex ->
+                    dao.updateTaskState(
+                        taskId = taskId,
+                        status = DownloadStatus.FAILED,
+                        downloadedBytes = task.downloadedBytes,
+                        errorMessage = ex.message ?: "Unable to connect to server"
+                    )
+                    return
+                }
+
+                if (probe.isExpired) {
+                    val reason = probe.expirationReason ?: "Download link expired"
+                    dao.updateTaskState(
+                        taskId = taskId,
+                        status = DownloadStatus.EXPIRED,
+                        downloadedBytes = task.downloadedBytes,
+                        expirationReason = reason,
+                        httpStatusCode = probe.httpCode
+                    )
+                    _events.emit(CoordinatorEvent.DownloadExpired(taskId, task.fileName, reason))
+                    return
+                }
+
+                if (probe.httpCode !in 200..299) {
+                    dao.updateTaskState(
+                        taskId = taskId,
+                        status = DownloadStatus.FAILED,
+                        downloadedBytes = task.downloadedBytes,
+                        errorMessage = "Server returned HTTP ${probe.httpCode}",
+                        httpStatusCode = probe.httpCode
+                    )
+                    return
+                }
+
+                val targetFile = if (existingSegments.isEmpty()) {
+                    resolveUniqueFile(getDownloadsDir(), probe.fileName.ifBlank { task.fileName })
+                } else {
+                    File(task.filePath)
+                }
+
+                task = task.copy(
+                    downloadUrl = probe.finalUrl,
+                    fileName = targetFile.name,
+                    filePath = targetFile.absolutePath,
+                    mimeType = probe.mimeType ?: task.mimeType,
+                    totalBytes = probe.totalBytes,
+                    supportsRanges = probe.supportsRanges,
+                    eTag = probe.eTag ?: task.eTag,
+                    lastModified = probe.lastModified ?: task.lastModified,
+                    status = DownloadStatus.DOWNLOADING,
+                    errorMessage = null,
+                    expirationReason = null,
+                    updatedAt = System.currentTimeMillis()
+                )
+                dao.updateTask(task)
+            } else {
+                dao.updateTaskState(taskId, DownloadStatus.DOWNLOADING, task.downloadedBytes)
+                task = task.copy(status = DownloadStatus.DOWNLOADING)
+            }
+
+            val engine = MultiConnectionEngine(
+                client = okHttpClient,
+                persistence = persistence,
+                config = EngineConfig(
+                    dynamicWorkStealing = settings.dynamicWorkStealing,
+                    maxRetries = settings.maxRetries
+                )
+            )
+
+            val result = engine.download(
+                task = task,
+                existingSegments = existingSegments,
+                targetFile = File(task.filePath),
+                onProgress = { snapshot ->
+                    _progressMap.update { current -> current + (taskId to snapshot) }
+                }
+            )
+
+            when (result) {
+                is EngineResult.Completed -> {
+                    dao.markTaskCompleted(taskId, result.totalBytes)
+                    _events.emit(CoordinatorEvent.DownloadCompleted(taskId, task.fileName))
+                }
+                is EngineResult.Paused -> {
+                    dao.updateTaskState(taskId, DownloadStatus.PAUSED, result.downloadedBytes)
+                }
+                is EngineResult.Expired -> {
+                    dao.updateTaskState(
+                        taskId = taskId,
+                        status = DownloadStatus.EXPIRED,
+                        downloadedBytes = result.downloadedBytes,
+                        expirationReason = result.reason,
+                        httpStatusCode = result.httpCode
+                    )
+                    _events.emit(CoordinatorEvent.DownloadExpired(taskId, task.fileName, result.reason))
+                }
+                is EngineResult.Failed -> {
+                    dao.updateTaskState(
+                        taskId = taskId,
+                        status = DownloadStatus.FAILED,
+                        downloadedBytes = result.downloadedBytes,
+                        errorMessage = result.message,
+                        httpStatusCode = result.httpCode
+                    )
+                }
+            }
+        } catch (_: CancellationException) {
+            // Pause already persisted segment offsets inside MultiConnectionEngine NonCancellable block.
+        } catch (ex: Exception) {
+            val latest = dao.getTaskById(taskId)
+            dao.updateTaskState(
+                taskId = taskId,
+                status = DownloadStatus.FAILED,
+                downloadedBytes = latest?.downloadedBytes ?: task.downloadedBytes,
+                errorMessage = ex.message ?: "Unexpected download error"
+            )
+        }
+    }
+
+    fun hasActiveDownloads(): Boolean = activeJobs.isNotEmpty()
+
+    private fun startServiceIfNeeded() {
+        runCatching {
+            val intent = Intent(context, DownloadService::class.java)
+            ContextCompat.startForegroundService(context, intent)
+        }
+    }
+
+    private suspend fun canDownloadOnCurrentNetwork(): Boolean {
+        val settings = settingsRepository.getCurrent()
+        if (!settings.wifiOnly) return true
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return true
+        val network = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(network) ?: return false
+        return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+    }
+
+    fun openDownloadedFile(task: DownloadTaskEntity): Boolean {
+        val file = File(task.filePath)
+        if (!file.exists()) return false
+        return runCatching {
+            val uri: Uri = FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                file
+            )
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, task.mimeType ?: "*/*")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+            true
+        }.getOrDefault(false)
+    }
+
+    fun shareDownloadedFile(task: DownloadTaskEntity): Boolean {
+        val file = File(task.filePath)
+        if (!file.exists()) return false
+        return runCatching {
+            val uri: Uri = FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                file
+            )
+            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                type = task.mimeType ?: "*/*"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            val chooser = Intent.createChooser(shareIntent, "Share ${task.fileName}").apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(chooser)
+            true
+        }.getOrDefault(false)
+    }
+
+    suspend fun exportToPublicDownloads(task: DownloadTaskEntity): Boolean = withContext(Dispatchers.IO) {
+        val source = File(task.filePath)
+        if (!source.exists()) return@withContext false
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            runCatching {
+                val values = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, task.fileName)
+                    put(MediaStore.Downloads.MIME_TYPE, task.mimeType ?: "application/octet-stream")
+                    put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/TurboBrowser")
+                    put(MediaStore.Downloads.IS_PENDING, 1)
+                }
+                val resolver = context.contentResolver
+                val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                    ?: return@withContext false
+                resolver.openOutputStream(uri)?.use { out ->
+                    source.inputStream().use { input -> input.copyTo(out) }
+                } ?: return@withContext false
+                values.clear()
+                values.put(MediaStore.Downloads.IS_PENDING, 0)
+                resolver.update(uri, values, null, null)
+                _events.emit(CoordinatorEvent.Toast("Saved to Downloads/TurboBrowser/${task.fileName}"))
+                true
+            }.getOrDefault(false)
+        } else {
+            runCatching {
+                val pubDir = File(
+                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                    "TurboBrowser"
+                )
+                if (!pubDir.exists()) pubDir.mkdirs()
+                val dest = resolveUniqueFile(pubDir, task.fileName)
+                source.copyTo(dest, overwrite = false)
+                _events.emit(CoordinatorEvent.Toast("Saved to ${dest.absolutePath}"))
+                true
+            }.getOrDefault(false)
+        }
+    }
+
+    private fun resolveUniqueFile(dir: File, desiredName: String): File {
+        val safe = UrlProber.sanitizeFileName(desiredName).ifBlank { "download_${System.currentTimeMillis()}" }
+        var candidate = File(dir, safe)
+        if (!candidate.exists()) return candidate
+
+        val dotIdx = safe.lastIndexOf('.')
+        val base = if (dotIdx > 0) safe.substring(0, dotIdx) else safe
+        val ext = if (dotIdx > 0) safe.substring(dotIdx) else ""
+        var counter = 1
+        while (candidate.exists()) {
+            candidate = File(dir, "$base ($counter)$ext")
+            counter++
+        }
+        return candidate
+    }
+}

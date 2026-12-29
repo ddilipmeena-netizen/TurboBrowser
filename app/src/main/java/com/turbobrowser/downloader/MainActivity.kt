@@ -1,0 +1,315 @@
+package com.turbobrowser.downloader
+
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.turbobrowser.downloader.data.model.DownloadStatus
+import com.turbobrowser.downloader.data.model.DownloadWithSegments
+import com.turbobrowser.downloader.engine.RefreshValidationResult
+import com.turbobrowser.downloader.service.DownloadService
+import com.turbobrowser.downloader.ui.MainTab
+import com.turbobrowser.downloader.ui.MainViewModel
+import com.turbobrowser.downloader.ui.components.AddDownloadDialog
+import com.turbobrowser.downloader.ui.components.ConfirmDownloadDialog
+import com.turbobrowser.downloader.ui.components.ConfirmRefreshMatchDialog
+import com.turbobrowser.downloader.ui.components.PasteRefreshLinkDialog
+import com.turbobrowser.downloader.ui.screens.BrowserScreen
+import com.turbobrowser.downloader.ui.screens.DownloadsScreen
+import com.turbobrowser.downloader.ui.screens.SettingsScreen
+import com.turbobrowser.downloader.ui.theme.AmberExpired
+import com.turbobrowser.downloader.ui.theme.CyanTurbo
+import com.turbobrowser.downloader.ui.theme.NavyElevated
+import com.turbobrowser.downloader.ui.theme.NavySurface
+import com.turbobrowser.downloader.ui.theme.TextSecondary
+import com.turbobrowser.downloader.ui.theme.TurboBrowserTheme
+
+class MainActivity : ComponentActivity() {
+
+    private val viewModel: MainViewModel by viewModels()
+
+    private val notifPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { /* handled gracefully */ }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        requestNotificationPermissionIfNeeded()
+        handleIncomingIntent(intent)
+
+        setContent {
+            TurboBrowserTheme {
+                val selectedTab by viewModel.selectedTab.collectAsStateWithLifecycle()
+                val settings by viewModel.settings.collectAsStateWithLifecycle()
+                val downloads by viewModel.downloads.collectAsStateWithLifecycle()
+                val bookmarks by viewModel.bookmarks.collectAsStateWithLifecycle()
+                val browserTabs by viewModel.browserTabs.collectAsStateWithLifecycle()
+                val activeBrowserTabId by viewModel.activeBrowserTabId.collectAsStateWithLifecycle()
+                val refreshMode by viewModel.refreshMode.collectAsStateWithLifecycle()
+                val pendingDownload by viewModel.pendingDownload.collectAsStateWithLifecycle()
+                val pendingRefreshDecision by viewModel.pendingRefreshDecision.collectAsStateWithLifecycle()
+                val validatingRefresh by viewModel.validatingRefresh.collectAsStateWithLifecycle()
+
+                var showAddDialog by remember { mutableStateOf(false) }
+                var pasteRefreshTarget by remember { mutableStateOf<DownloadWithSegments?>(null) }
+                val snackbarHostState = remember { SnackbarHostState() }
+
+                LaunchedEffect(Unit) {
+                    viewModel.uiMessages.collect { msg ->
+                        snackbarHostState.showSnackbar(msg)
+                    }
+                }
+
+                val activeCount = downloads.count { it.task.status.isActive }
+                val expiredCount = downloads.count { it.task.status == DownloadStatus.EXPIRED }
+
+                Scaffold(
+                    snackbarHost = { SnackbarHost(snackbarHostState) },
+                    bottomBar = {
+                        NavigationBar(containerColor = NavySurface) {
+                            NavigationBarItem(
+                                selected = selectedTab == MainTab.BROWSER,
+                                onClick = { viewModel.selectTab(MainTab.BROWSER) },
+                                icon = { Icon(Icons.Rounded.Public, contentDescription = "Browser") },
+                                label = { Text("Browser") },
+                                colors = NavigationBarItemDefaults.colors(
+                                    selectedIconColor = CyanTurbo,
+                                    selectedTextColor = CyanTurbo,
+                                    unselectedIconColor = TextSecondary,
+                                    unselectedTextColor = TextSecondary,
+                                    indicatorColor = NavyElevated
+                                )
+                            )
+                            NavigationBarItem(
+                                selected = selectedTab == MainTab.DOWNLOADS,
+                                onClick = { viewModel.selectTab(MainTab.DOWNLOADS) },
+                                icon = {
+                                    BadgedBox(
+                                        badge = {
+                                            when {
+                                                expiredCount > 0 -> Badge(containerColor = AmberExpired) {
+                                                    Text("$expiredCount")
+                                                }
+                                                activeCount > 0 -> Badge(containerColor = CyanTurbo) {
+                                                    Text("$activeCount")
+                                                }
+                                            }
+                                        }
+                                    ) {
+                                        Icon(Icons.Rounded.Download, contentDescription = "Downloads")
+                                    }
+                                },
+                                label = { Text("Downloads") },
+                                colors = NavigationBarItemDefaults.colors(
+                                    selectedIconColor = CyanTurbo,
+                                    selectedTextColor = CyanTurbo,
+                                    unselectedIconColor = TextSecondary,
+                                    unselectedTextColor = TextSecondary,
+                                    indicatorColor = NavyElevated
+                                )
+                            )
+                            NavigationBarItem(
+                                selected = selectedTab == MainTab.SETTINGS,
+                                onClick = { viewModel.selectTab(MainTab.SETTINGS) },
+                                icon = { Icon(Icons.Rounded.Settings, contentDescription = "Settings") },
+                                label = { Text("Settings") },
+                                colors = NavigationBarItemDefaults.colors(
+                                    selectedIconColor = CyanTurbo,
+                                    selectedTextColor = CyanTurbo,
+                                    unselectedIconColor = TextSecondary,
+                                    unselectedTextColor = TextSecondary,
+                                    indicatorColor = NavyElevated
+                                )
+                            )
+                        }
+                    }
+                ) { innerPadding ->
+                    Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+                        when (selectedTab) {
+                            MainTab.BROWSER -> BrowserScreen(
+                                tabs = browserTabs,
+                                activeTabId = activeBrowserTabId,
+                                bookmarks = bookmarks,
+                                downloads = downloads,
+                                refreshMode = refreshMode,
+                                desktopUserAgent = settings.desktopUserAgent,
+                                defaultConnections = settings.defaultConnections,
+                                pendingNavCommand = viewModel.pendingNavCommand,
+                                onNavigate = viewModel::navigateActiveTab,
+                                onNewTab = { viewModel.newBrowserTab() },
+                                onSelectTab = viewModel::selectBrowserTab,
+                                onCloseTab = viewModel::closeBrowserTab,
+                                onGoHome = viewModel::goHome,
+                                onToggleDesktopUa = { viewModel.setDesktopUserAgent(!settings.desktopUserAgent) },
+                                onToggleBookmark = viewModel::toggleBookmark,
+                                onDeleteBookmark = viewModel::deleteBookmark,
+                                onUpdateTabMeta = viewModel::updateBrowserTabMeta,
+                                onDownloadIntercepted = viewModel::onBrowserDownloadIntercepted,
+                                onCancelRefreshMode = viewModel::cancelRefreshMode,
+                                onJumpToDownloads = { viewModel.selectTab(MainTab.DOWNLOADS) }
+                            )
+
+                            MainTab.DOWNLOADS -> DownloadsScreen(
+                                downloads = downloads,
+                                onAddClick = { showAddDialog = true },
+                                onPause = viewModel.coordinator::pause,
+                                onResume = viewModel.coordinator::resume,
+                                onPauseAll = viewModel.coordinator::pauseAll,
+                                onResumeAll = viewModel.coordinator::resumeAll,
+                                onDelete = viewModel.coordinator::delete,
+                                onRefreshInBrowser = viewModel::startBrowserLinkRefresh,
+                                onPasteNewLink = { pasteRefreshTarget = it },
+                                onOpenFile = { viewModel.coordinator.openDownloadedFile(it) },
+                                onShareFile = { viewModel.coordinator.shareDownloadedFile(it) },
+                                onExportFile = viewModel::exportToPublicDownloads
+                            )
+
+                            MainTab.SETTINGS -> SettingsScreen(
+                                settings = settings,
+                                onDefaultConnectionsChange = viewModel::setDefaultConnections,
+                                onMaxConcurrentChange = viewModel::setMaxConcurrentDownloads,
+                                onDynamicStealingChange = viewModel::setDynamicWorkStealing,
+                                onMaxRetriesChange = viewModel::setMaxRetries,
+                                onWifiOnlyChange = viewModel::setWifiOnly,
+                                onDesktopUaChange = viewModel::setDesktopUserAgent,
+                                onSearchEngineChange = viewModel::setSearchEngine,
+                                onAutoResumeRefreshChange = viewModel::setAutoResumeOnExactRefresh
+                            )
+                        }
+
+                        if (validatingRefresh) {
+                            Box(
+                                modifier = Modifier.fillMaxSize(),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                CircularProgressIndicator(color = AmberExpired)
+                            }
+                        }
+                    }
+                }
+
+                // Dialogs
+                pendingDownload?.let { pending ->
+                    ConfirmDownloadDialog(
+                        pending = pending,
+                        defaultConnections = settings.defaultConnections,
+                        onDismiss = viewModel::dismissPendingDownload,
+                        onConfirm = viewModel::confirmPendingDownload
+                    )
+                }
+
+                if (showAddDialog) {
+                    AddDownloadDialog(
+                        defaultConnections = settings.defaultConnections,
+                        onDismiss = { showAddDialog = false },
+                        onAdd = { url, name, pageUrl, conn, referer, cookies ->
+                            showAddDialog = false
+                            viewModel.addManualDownload(url, name, pageUrl, conn, referer, cookies)
+                        }
+                    )
+                }
+
+                pasteRefreshTarget?.let { target ->
+                    PasteRefreshLinkDialog(
+                        task = target.task,
+                        downloadedPercent = target.progressPercent,
+                        onDismiss = { pasteRefreshTarget = null },
+                        onValidate = { newUrl, referer, cookies ->
+                            pasteRefreshTarget = null
+                            viewModel.validateAndHandleRefresh(
+                                task = target.task,
+                                newUrl = newUrl,
+                                referer = referer,
+                                cookies = cookies,
+                                fromBrowser = false
+                            )
+                        }
+                    )
+                }
+
+                pendingRefreshDecision?.let { decision ->
+                    ConfirmRefreshMatchDialog(
+                        decision = decision,
+                        onDismiss = viewModel::dismissRefreshDecision,
+                        onResume = { restartFromZero ->
+                            val probe = when (val v = decision.validation) {
+                                is RefreshValidationResult.Compatible -> v.probe
+                                is RefreshValidationResult.Mismatch -> v.probe
+                                is RefreshValidationResult.NoRangeSupport -> v.probe
+                                else -> null
+                            }
+                            if (probe != null) {
+                                viewModel.applyRefreshDecision(decision, probe, restartFromZero)
+                            } else {
+                                viewModel.dismissRefreshDecision()
+                            }
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleIncomingIntent(intent)
+    }
+
+    private fun handleIncomingIntent(intent: Intent?) {
+        if (intent == null) return
+        if (intent.getStringExtra(DownloadService.EXTRA_OPEN_TAB) == "downloads") {
+            viewModel.selectTab(MainTab.DOWNLOADS)
+        }
+        val uri = intent.data
+        if (intent.action == Intent.ACTION_VIEW && uri != null) {
+            val url = uri.toString()
+            if (url.startsWith("http://", true) || url.startsWith("https://", true)) {
+                viewModel.openExternalUrl(url)
+            }
+        }
+    }
+
+    private fun requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
+}
