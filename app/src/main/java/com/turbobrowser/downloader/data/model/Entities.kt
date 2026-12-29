@@ -122,4 +122,13 @@ data class HistoryEntity(
     val visitedAt: Long = System.currentTimeMillis()
 )
 
+@Entity(tableName = "search_history")
+data class SearchHistoryEntity(
+    @PrimaryKey(autoGenerate = true)
+    val id: Long = 0L,
+    val query: String,
+    val searchedAt: Long = System.currentTimeMillis()
+)
+
+
 

@@ -31,7 +31,10 @@ data class AppSettings(
     val adBlockEnabled: Boolean = true,
     val customBlockedDomains: Set<String> = emptySet(),
     val redirectGuardEnabled: Boolean = true,
-    val nightMode: Boolean = false
+    val nightMode: Boolean = false,
+    val autoSaveToPublicDownloads: Boolean = true,
+    val downloadFolderUri: String? = null,
+    val downloadFolderLabel: String = "Downloads/TurboBrowser"
 )
 
 class SettingsRepository(private val context: Context) {
@@ -49,6 +52,9 @@ class SettingsRepository(private val context: Context) {
         val CUSTOM_BLOCKED_DOMAINS = stringSetPreferencesKey("custom_blocked_domains")
         val REDIRECT_GUARD_ENABLED = booleanPreferencesKey("redirect_guard_enabled")
         val NIGHT_MODE = booleanPreferencesKey("night_mode")
+        val AUTO_SAVE_PUBLIC = booleanPreferencesKey("auto_save_public_downloads")
+        val DOWNLOAD_FOLDER_URI = stringPreferencesKey("download_folder_uri")
+        val DOWNLOAD_FOLDER_LABEL = stringPreferencesKey("download_folder_label")
     }
 
     val settingsFlow: Flow<AppSettings> = context.dataStore.data.map { prefs ->
@@ -66,7 +72,10 @@ class SettingsRepository(private val context: Context) {
             adBlockEnabled = prefs[Keys.AD_BLOCK_ENABLED] ?: true,
             customBlockedDomains = prefs[Keys.CUSTOM_BLOCKED_DOMAINS] ?: emptySet(),
             redirectGuardEnabled = prefs[Keys.REDIRECT_GUARD_ENABLED] ?: true,
-            nightMode = prefs[Keys.NIGHT_MODE] ?: false
+            nightMode = prefs[Keys.NIGHT_MODE] ?: false,
+            autoSaveToPublicDownloads = prefs[Keys.AUTO_SAVE_PUBLIC] ?: true,
+            downloadFolderUri = prefs[Keys.DOWNLOAD_FOLDER_URI]?.takeIf { it.isNotBlank() },
+            downloadFolderLabel = prefs[Keys.DOWNLOAD_FOLDER_LABEL]?.takeIf { it.isNotBlank() } ?: "Downloads/TurboBrowser"
         )
     }
 
@@ -114,6 +123,21 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setNightMode(enabled: Boolean) {
         context.dataStore.edit { it[Keys.NIGHT_MODE] = enabled }
+    }
+
+    suspend fun setAutoSaveToPublicDownloads(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.AUTO_SAVE_PUBLIC] = enabled }
+    }
+
+    suspend fun setDownloadFolder(uri: String?, label: String) {
+        context.dataStore.edit { prefs ->
+            if (uri.isNullOrBlank()) {
+                prefs.remove(Keys.DOWNLOAD_FOLDER_URI)
+            } else {
+                prefs[Keys.DOWNLOAD_FOLDER_URI] = uri
+            }
+            prefs[Keys.DOWNLOAD_FOLDER_LABEL] = label.ifBlank { "Downloads/TurboBrowser" }
+        }
     }
 
     suspend fun addCustomBlockedDomain(domain: String) {

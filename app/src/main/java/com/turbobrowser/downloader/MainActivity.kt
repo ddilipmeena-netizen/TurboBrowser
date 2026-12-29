@@ -62,6 +62,25 @@ class MainActivity : ComponentActivity() {
         ActivityResultContracts.RequestPermission()
     ) { /* handled gracefully */ }
 
+    private val folderPickerLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+            }
+            val label = uri.lastPathSegment
+                ?.substringAfter(':')
+                ?.trim('/')
+                ?.takeIf { it.isNotBlank() }
+                ?: "Custom Folder"
+            viewModel.setDownloadFolder(uri.toString(), label)
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         requestNotificationPermissionIfNeeded()
@@ -77,6 +96,7 @@ class MainActivity : ComponentActivity() {
                 val speedDialItems by viewModel.speedDialItems.collectAsStateWithLifecycle()
                 val bookmarks by viewModel.bookmarks.collectAsStateWithLifecycle()
                 val historyItems by viewModel.historyItems.collectAsStateWithLifecycle()
+                val searchHistoryItems by viewModel.searchHistoryItems.collectAsStateWithLifecycle()
                 val browserTabs by viewModel.browserTabs.collectAsStateWithLifecycle()
                 val activeBrowserTabId by viewModel.activeBrowserTabId.collectAsStateWithLifecycle()
                 val refreshMode by viewModel.refreshMode.collectAsStateWithLifecycle()
@@ -172,6 +192,8 @@ class MainActivity : ComponentActivity() {
                                 speedDialItems = speedDialItems,
                                 bookmarks = bookmarks,
                                 historyItems = historyItems,
+                                searchHistoryItems = searchHistoryItems,
+                                searchEngineName = settings.searchEngine.displayName,
                                 downloads = downloads,
                                 refreshMode = refreshMode,
                                 desktopUserAgent = settings.desktopUserAgent,
@@ -199,6 +221,8 @@ class MainActivity : ComponentActivity() {
                                 onDeleteBookmark = viewModel::deleteBookmark,
                                 onDeleteHistoryEntry = viewModel::deleteHistoryEntry,
                                 onClearAllHistory = viewModel::clearAllHistory,
+                                onDeleteSearchHistoryEntry = viewModel::deleteSearchHistoryEntry,
+                                onClearSearchHistory = viewModel::clearSearchHistory,
                                 onAddSpeedDial = viewModel::addSpeedDial,
                                 onUpdateSpeedDial = viewModel::updateSpeedDial,
                                 onDeleteSpeedDial = viewModel::deleteSpeedDial,
@@ -209,7 +233,8 @@ class MainActivity : ComponentActivity() {
                                 onDownloadIntercepted = viewModel::onBrowserDownloadIntercepted,
                                 onCancelRefreshMode = viewModel::cancelRefreshMode,
                                 onJumpToDownloads = { viewModel.selectTab(MainTab.DOWNLOADS) },
-                                onOpenSettings = { viewModel.selectTab(MainTab.SETTINGS) }
+                                onOpenSettings = { viewModel.selectTab(MainTab.SETTINGS) },
+                                onRequestExit = { finish() }
                             )
 
                             MainTab.DOWNLOADS -> DownloadsScreen(
@@ -242,6 +267,10 @@ class MainActivity : ComponentActivity() {
                                 onAddCustomBlockedDomain = viewModel::addCustomBlockedDomain,
                                 onRemoveCustomBlockedDomain = viewModel::removeCustomBlockedDomain,
                                 onClearHistory = viewModel::clearAllHistory,
+                                onClearSearchHistory = viewModel::clearSearchHistory,
+                                onAutoSaveChange = viewModel::setAutoSaveToPublicDownloads,
+                                onPickCustomFolder = { folderPickerLauncher.launch(null) },
+                                onSelectPresetFolder = { label -> viewModel.setDownloadFolder(null, label) },
                                 onOpenIncognitoTab = viewModel::openIncognitoTab
                             )
                         }

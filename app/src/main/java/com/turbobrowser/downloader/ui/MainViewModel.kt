@@ -11,6 +11,7 @@ import com.turbobrowser.downloader.data.model.DefaultSpeedDial
 import com.turbobrowser.downloader.data.model.DownloadTaskEntity
 import com.turbobrowser.downloader.data.model.DownloadWithSegments
 import com.turbobrowser.downloader.data.model.HistoryEntity
+import com.turbobrowser.downloader.data.model.SearchHistoryEntity
 import com.turbobrowser.downloader.data.model.SpeedDialEntity
 import com.turbobrowser.downloader.data.preferences.AppSettings
 import com.turbobrowser.downloader.data.preferences.SearchEngine
@@ -90,6 +91,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val bookmarkDao = app.database.bookmarkDao()
     private val speedDialDao = app.database.speedDialDao()
     private val historyDao = app.database.historyDao()
+    private val searchHistoryDao = app.database.searchHistoryDao()
 
     val settings: StateFlow<AppSettings> = settingsRepo.settingsFlow.stateIn(
         scope = viewModelScope,
@@ -116,6 +118,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     )
 
     val historyItems: StateFlow<List<HistoryEntity>> = historyDao.observeRecent().stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = emptyList()
+    )
+
+    val searchHistoryItems: StateFlow<List<SearchHistoryEntity>> = searchHistoryDao.observeRecent().stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
         initialValue = emptyList()
@@ -677,6 +685,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setNightMode(enabled: Boolean) = viewModelScope.launch {
         settingsRepo.setNightMode(enabled)
     }
+    fun setAutoSaveToPublicDownloads(enabled: Boolean) = viewModelScope.launch {
+        settingsRepo.setAutoSaveToPublicDownloads(enabled)
+        _uiMessages.emit(if (enabled) "Auto-save enabled" else "Auto-save disabled")
+    }
+    fun setDownloadFolder(uri: String?, label: String) = viewModelScope.launch {
+        settingsRepo.setDownloadFolder(uri, label)
+        _uiMessages.emit("Download folder set to $label")
+    }
+    fun deleteSearchHistoryEntry(id: Long) = viewModelScope.launch {
+        searchHistoryDao.deleteById(id)
+    }
+    fun clearSearchHistory() = viewModelScope.launch {
+        searchHistoryDao.deleteAll()
+        _uiMessages.emit("Search history cleared")
+    }
     fun addCustomBlockedDomain(domain: String) = viewModelScope.launch {
         settingsRepo.addCustomBlockedDomain(domain)
         _uiMessages.emit("Added custom block rule")
@@ -686,6 +709,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     companion object {
+        fun looksLikeDirectUrl(raw: String): Boolean {
+            val input = raw.trim()
+            if (input.isEmpty() || input.contains(' ')) return false
+            return input.startsWith("http://", true) ||
+                input.startsWith("https://", true) ||
+                input.contains('.') ||
+                input.startsWith("localhost", true)
+        }
+
         fun normalizeShortcutUrl(raw: String): String? {
             val trimmed = raw.trim()
             if (trimmed.isEmpty() || trimmed.contains(' ')) return null
@@ -702,8 +734,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (input.isEmpty()) return BrowserTab.HOME_URL
             if (input.startsWith("http://", true) || input.startsWith("https://", true)) return input
             if (input.startsWith("about:", true)) return input
-            val looksLikeUrl = !input.contains(' ') && (input.contains('.') || input.startsWith("localhost"))
-            return if (looksLikeUrl) {
+            return if (looksLikeDirectUrl(input)) {
                 "https://$input"
             } else {
                 val encoded = URLEncoder.encode(input, "UTF-8")

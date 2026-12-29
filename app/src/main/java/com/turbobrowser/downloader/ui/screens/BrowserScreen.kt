@@ -58,12 +58,15 @@ import androidx.compose.material.icons.rounded.DesktopWindows
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.NorthWest
 import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material.icons.rounded.Tune
@@ -88,6 +91,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -97,10 +101,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -111,10 +117,13 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.turbobrowser.downloader.browser.AdBlocker
 import com.turbobrowser.downloader.browser.RedirectGuard
+import com.turbobrowser.downloader.browser.SuggestionKind
+import com.turbobrowser.downloader.browser.UrlSuggestionEngine
 import com.turbobrowser.downloader.data.model.BookmarkEntity
 import com.turbobrowser.downloader.data.model.DownloadStatus
 import com.turbobrowser.downloader.data.model.DownloadWithSegments
 import com.turbobrowser.downloader.data.model.HistoryEntity
+import com.turbobrowser.downloader.data.model.SearchHistoryEntity
 import com.turbobrowser.downloader.data.model.SpeedDialEntity
 import com.turbobrowser.downloader.engine.GoogleDriveResolver
 import com.turbobrowser.downloader.engine.HttpClientProvider
@@ -549,11 +558,32 @@ fun BrowserScreen(
     }
 
     val activeWebView = if (!isHome) webViews[activeTab.id] else null
-    BackHandler(enabled = showMenuDrawer || activeWebView?.canGoBack() == true) {
-        if (showMenuDrawer) {
-            showMenuDrawer = false
-        } else {
-            activeWebView?.goBack()
+    BackHandler(enabled = true) {
+        when {
+            isAddressFocused -> {
+                isAddressFocused = false
+                focusManager.clearFocus()
+            }
+            showMenuDrawer -> showMenuDrawer = false
+            editingSpeedDial != null -> editingSpeedDial = null
+            showAddSpeedDial -> showAddSpeedDial = false
+            showManageCardsDialog -> showManageCardsDialog = false
+            showBookmarksDialog -> showBookmarksDialog = false
+            showToolsDialog -> showToolsDialog = false
+            showHistoryDialog -> showHistoryDialog = false
+            showTabSwitcher -> showTabSwitcher = false
+            !isHome && activeWebView?.canGoBack() == true -> activeWebView.goBack()
+            !isHome -> onGoHome()
+            tabs.size > 1 -> onCloseTab(activeTab.id)
+            else -> {
+                val now = System.currentTimeMillis()
+                if (now - lastBackPressMs < 2000L) {
+                    onRequestExit()
+                } else {
+                    lastBackPressMs = now
+                    onShowMessage("Press Back again to exit")
+                }
+            }
         }
     }
 
@@ -691,13 +721,19 @@ fun BrowserScreen(
                                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
                                     keyboardActions = KeyboardActions(
                                         onGo = {
-                                            if (addressText.isNotBlank()) onNavigate(addressText)
+                                            if (addressText.isNotBlank()) {
+                                                isAddressFocused = false
+                                                focusManager.clearFocus()
+                                                onNavigate(addressText)
+                                            }
                                         }
                                     ),
-                                    modifier = Modifier.fillMaxWidth()
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .onFocusChanged { isAddressFocused = it.isFocused }
                                 )
                             }
-                            if (addressText.isNotEmpty() && !isHome) {
+                            if (addressText.isNotEmpty() && (!isHome || isAddressFocused)) {
                                 IconButton(onClick = { addressText = "" }, modifier = Modifier.size(28.dp)) {
                                     Icon(Icons.Rounded.Close, contentDescription = "Clear", tint = palette.textSecondary, modifier = Modifier.size(16.dp))
                                 }
@@ -721,6 +757,109 @@ fun BrowserScreen(
                             color = accent,
                             trackColor = palette.elevated
                         )
+                    }
+
+                    // Mixed URL & Search History Suggestions Dropdown
+                    if (isAddressFocused && urlSuggestions.isNotEmpty()) {
+                        Surface(
+                            color = if (isIncognito) palette.incognitoSurface else palette.surface,
+                            shadowElevation = 6.dp,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column {
+                                HorizontalDivider(color = palette.divider)
+                                LazyColumn(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height((urlSuggestions.size.coerceAtMost(6) * 52).dp)
+                                ) {
+                                    items(urlSuggestions, key = { it.id }) { suggestion ->
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable {
+                                                    addressText = suggestion.targetInput
+                                                    isAddressFocused = false
+                                                    focusManager.clearFocus()
+                                                    onNavigate(suggestion.targetInput)
+                                                }
+                                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            when (suggestion.kind) {
+                                                SuggestionKind.SEARCH_HISTORY -> Icon(Icons.Rounded.History, contentDescription = null, tint = Color(0xFFF59E0B), modifier = Modifier.size(19.dp))
+                                                SuggestionKind.BROWSING_HISTORY -> Icon(Icons.Rounded.Language, contentDescription = null, tint = palette.primary, modifier = Modifier.size(19.dp))
+                                                SuggestionKind.BOOKMARK -> Icon(Icons.Rounded.Bookmark, contentDescription = null, tint = Color(0xFF00C9A7), modifier = Modifier.size(19.dp))
+                                                SuggestionKind.SPEED_DIAL -> Box(
+                                                    modifier = Modifier
+                                                        .size(20.dp)
+                                                        .clip(RoundedCornerShape(6.dp))
+                                                        .background(Color(suggestion.colorHex ?: 0xFF2196F3L)),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Text(suggestion.primaryText.firstOrNull()?.uppercase() ?: "?", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                                }
+                                                SuggestionKind.DIRECT_URL -> Icon(Icons.Rounded.Language, contentDescription = null, tint = EmeraldDone, modifier = Modifier.size(19.dp))
+                                                SuggestionKind.WEB_SEARCH -> Icon(Icons.Rounded.Search, contentDescription = null, tint = Color(0xFF4285F4), modifier = Modifier.size(19.dp))
+                                            }
+                                            Spacer(Modifier.width(12.dp))
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = suggestion.primaryText,
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    color = if (isIncognito) Color.White else palette.textPrimary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                suggestion.secondaryText?.let { sub ->
+                                                    Text(
+                                                        text = sub,
+                                                        fontSize = 11.sp,
+                                                        color = palette.textSecondary,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                            }
+                                            if (suggestion.deletableSearchId != null) {
+                                                IconButton(
+                                                    onClick = { onDeleteSearchHistoryEntry(suggestion.deletableSearchId) },
+                                                    modifier = Modifier.size(28.dp)
+                                                ) {
+                                                    Icon(Icons.Rounded.Close, contentDescription = "Remove search", tint = palette.textSecondary, modifier = Modifier.size(15.dp))
+                                                }
+                                            } else if (suggestion.deletableHistoryId != null) {
+                                                IconButton(
+                                                    onClick = { onDeleteHistoryEntry(suggestion.deletableHistoryId) },
+                                                    modifier = Modifier.size(28.dp)
+                                                ) {
+                                                    Icon(Icons.Rounded.Close, contentDescription = "Remove history", tint = palette.textSecondary, modifier = Modifier.size(15.dp))
+                                                }
+                                            }
+                                            IconButton(
+                                                onClick = { addressText = suggestion.insertText },
+                                                modifier = Modifier.size(28.dp)
+                                            ) {
+                                                Icon(Icons.Rounded.NorthWest, contentDescription = "Fill into bar", tint = palette.textSecondary, modifier = Modifier.size(16.dp))
+                                            }
+                                        }
+                                        HorizontalDivider(color = palette.divider.copy(alpha = 0.5f))
+                                    }
+                                }
+                                if (addressText.isBlank() && searchHistoryItems.isNotEmpty()) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 2.dp),
+                                        horizontalArrangement = Arrangement.End
+                                    ) {
+                                        TextButton(onClick = onClearSearchHistory) {
+                                            Text("Clear search history", fontSize = 11.sp, color = palette.textSecondary)
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }

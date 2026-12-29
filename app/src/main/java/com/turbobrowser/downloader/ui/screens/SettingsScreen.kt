@@ -19,6 +19,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
@@ -70,6 +71,10 @@ fun SettingsScreen(
     onAddCustomBlockedDomain: (String) -> Unit,
     onRemoveCustomBlockedDomain: (String) -> Unit,
     onClearHistory: () -> Unit,
+    onClearSearchHistory: () -> Unit,
+    onAutoSaveChange: (Boolean) -> Unit,
+    onPickCustomFolder: () -> Unit,
+    onSelectPresetFolder: (label: String) -> Unit,
     onOpenIncognitoTab: () -> Unit
 ) {
     var customDomainInput by remember { mutableStateOf("") }
@@ -83,7 +88,7 @@ fun SettingsScreen(
             Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
                 Text("Turbo Settings", style = MaterialTheme.typography.titleLarge)
                 Text(
-                    "Tune parallel connections, ad blocking, redirect guard, and link-refresh behavior",
+                    "Download folder, auto-save, parallel connections, ad block & redirect guard",
                     style = MaterialTheme.typography.bodySmall
                 )
             }
@@ -94,6 +99,56 @@ fun SettingsScreen(
             contentPadding = PaddingValues(14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                    shape = RoundedCornerShape(16.dp)
+                ) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.FolderOpen, contentDescription = null, tint = CyanTurbo, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Download Folder & Auto-Save", style = MaterialTheme.typography.titleMedium, color = CyanTurbo)
+                        }
+                        SettingsSwitchRow(
+                            title = "Auto-Save Completed Downloads",
+                            subtitle = "Automatically save finished files straight into your selected folder",
+                            checked = settings.autoSaveToPublicDownloads,
+                            onCheckedChange = onAutoSaveChange
+                        )
+                        Text(
+                            text = "Current folder: ${settings.downloadFolderLabel}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            FilterChip(
+                                selected = settings.downloadFolderUri == null && settings.downloadFolderLabel == "Downloads/TurboBrowser",
+                                onClick = { onSelectPresetFolder("Downloads/TurboBrowser") },
+                                label = { Text("Downloads/TurboBrowser") }
+                            )
+                            FilterChip(
+                                selected = settings.downloadFolderUri == null && settings.downloadFolderLabel == "Downloads",
+                                onClick = { onSelectPresetFolder("Downloads") },
+                                label = { Text("Downloads") }
+                            )
+                        }
+                        Button(
+                            onClick = onPickCustomFolder,
+                            colors = ButtonDefaults.buttonColors(containerColor = CyanTurbo),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp), tint = Color.White)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Choose Custom Folder", color = Color.White)
+                        }
+                    }
+                }
+            }
+
             item {
                 Card(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
@@ -122,24 +177,30 @@ fun SettingsScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             OutlinedButton(
-                                onClick = onOpenIncognitoTab,
+                                onClick = onClearSearchHistory,
                                 modifier = Modifier.weight(1f)
                             ) {
-                                Icon(
-                                    Icons.Rounded.VisibilityOff,
-                                    contentDescription = null,
-                                    tint = Color(0xFFC084FC),
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Text("Incognito", color = Color(0xFFC084FC))
+                                Text("Clear Searches")
                             }
                             OutlinedButton(
                                 onClick = onClearHistory,
                                 modifier = Modifier.weight(1f)
                             ) {
-                                Text("Clear History", color = Color(0xFFF87171))
+                                Text("Clear History", color = Color(0xFFEF4444))
                             }
+                        }
+                        OutlinedButton(
+                            onClick = onOpenIncognitoTab,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(
+                                Icons.Rounded.VisibilityOff,
+                                contentDescription = null,
+                                tint = Color(0xFFC084FC),
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("Open New Incognito Tab", color = Color(0xFFC084FC))
                         }
 
                         Text("Custom Blocked Domains", style = MaterialTheme.typography.titleMedium)

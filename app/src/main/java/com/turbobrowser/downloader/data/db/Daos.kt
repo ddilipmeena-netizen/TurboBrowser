@@ -11,6 +11,7 @@ import com.turbobrowser.downloader.data.model.DownloadSegmentEntity
 import com.turbobrowser.downloader.data.model.DownloadStatus
 import com.turbobrowser.downloader.data.model.DownloadTaskEntity
 import com.turbobrowser.downloader.data.model.HistoryEntity
+import com.turbobrowser.downloader.data.model.SearchHistoryEntity
 import com.turbobrowser.downloader.data.model.SegmentStatus
 import com.turbobrowser.downloader.data.model.SpeedDialEntity
 import kotlinx.coroutines.flow.Flow
@@ -220,5 +221,32 @@ interface HistoryDao {
         insert(HistoryEntity(title = title, url = url, domain = domain, visitedAt = visitedAt))
     }
 }
+
+@Dao
+interface SearchHistoryDao {
+    @Query("SELECT * FROM search_history ORDER BY searchedAt DESC LIMIT 100")
+    fun observeRecent(): Flow<List<SearchHistoryEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(entry: SearchHistoryEntity): Long
+
+    @Query("DELETE FROM search_history WHERE query = :query COLLATE NOCASE")
+    suspend fun deleteByQuery(query: String)
+
+    @Query("DELETE FROM search_history WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM search_history")
+    suspend fun deleteAll()
+
+    @Transaction
+    suspend fun recordQuery(query: String, searchedAt: Long = System.currentTimeMillis()) {
+        val clean = query.trim()
+        if (clean.isEmpty()) return
+        deleteByQuery(clean)
+        insert(SearchHistoryEntity(query = clean, searchedAt = searchedAt))
+    }
+}
+
 
 

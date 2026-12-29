@@ -8,6 +8,7 @@ import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.provider.DocumentsContract
 import android.provider.MediaStore
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
@@ -491,6 +492,10 @@ class DownloadCoordinator(
                 is EngineResult.Completed -> {
                     dao.markTaskCompleted(taskId, result.totalBytes)
                     _events.emit(CoordinatorEvent.DownloadCompleted(taskId, task.fileName))
+                    val latestSettings = settingsRepository.getCurrent()
+                    if (latestSettings.autoSaveToPublicDownloads) {
+                        exportToPublicDownloads(task)
+                    }
                 }
                 is EngineResult.Paused -> {
                     dao.updateTaskState(taskId, DownloadStatus.PAUSED, result.downloadedBytes)
@@ -591,12 +596,45 @@ class DownloadCoordinator(
         val source = File(task.filePath)
         if (!source.exists()) return@withContext false
 
+        val settings = settingsRepository.getCurrent()
+        val folderUriStr = settings.downloadFolderUri
+
+        // 1. If user picked a custom folder via SAF (OpenDocumentTree), write straight into it!
+        if (!folderUriStr.isNullOrBlank()) {
+            val savedCustom = runCatching {
+                val treeUri = Uri.parse(folderUriStr)
+                val parentDocId = DocumentsContract.getTreeDocumentId(treeUri)
+                val parentDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, parentDocId)
+                val mime = task.mimeType?.takeIf { it.isNotBlank() } ?: "application/octet-stream"
+                val destUri = DocumentsContract.createDocument(
+                    context.contentResolver,
+                    parentDocUri,
+                    mime,
+                    task.fileName
+                ) ?: return@runCatching false
+                context.contentResolver.openOutputStream(destUri)?.use { out ->
+                    source.inputStream().use { input -> input.copyTo(out) }
+                } ?: return@runCatching false
+                _events.emit(CoordinatorEvent.Toast("Saved to ${settings.downloadFolderLabel}/${task.fileName}"))
+                true
+            }.getOrDefault(false)
+            if (savedCustom) return@withContext true
+        }
+
+        // 2. Public Downloads folder (root or Downloads/TurboBrowser)
+        val useRootDownloads = settings.downloadFolderLabel.equals("Downloads", ignoreCase = true)
+        val relativeDir = if (useRootDownloads) {
+            Environment.DIRECTORY_DOWNLOADS
+        } else {
+            Environment.DIRECTORY_DOWNLOADS + "/TurboBrowser"
+        }
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             runCatching {
                 val values = ContentValues().apply {
                     put(MediaStore.Downloads.DISPLAY_NAME, task.fileName)
                     put(MediaStore.Downloads.MIME_TYPE, task.mimeType ?: "application/octet-stream")
-                    put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/TurboBrowser")
+                    put(MediaStore.Downloads.RELATIVE_PATH, relativeDir)
                     put(MediaStore.Downloads.IS_PENDING, 1)
                 }
                 val resolver = context.contentResolver
@@ -608,15 +646,13 @@ class DownloadCoordinator(
                 values.clear()
                 values.put(MediaStore.Downloads.IS_PENDING, 0)
                 resolver.update(uri, values, null, null)
-                _events.emit(CoordinatorEvent.Toast("Saved to Downloads/TurboBrowser/${task.fileName}"))
+                _events.emit(CoordinatorEvent.Toast("Saved to $relativeDir/${task.fileName}"))
                 true
             }.getOrDefault(false)
         } else {
             runCatching {
-                val pubDir = File(
-                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-                    "TurboBrowser"
-                )
+                val base = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                val pubDir = if (useRootDownloads) base else File(base, "TurboBrowser")
                 if (!pubDir.exists()) pubDir.mkdirs()
                 val dest = resolveUniqueFile(pubDir, task.fileName)
                 source.copyTo(dest, overwrite = false)

@@ -13,6 +13,7 @@ import com.turbobrowser.downloader.data.model.DownloadSegmentEntity
 import com.turbobrowser.downloader.data.model.DownloadStatus
 import com.turbobrowser.downloader.data.model.DownloadTaskEntity
 import com.turbobrowser.downloader.data.model.HistoryEntity
+import com.turbobrowser.downloader.data.model.SearchHistoryEntity
 import com.turbobrowser.downloader.data.model.SegmentStatus
 import com.turbobrowser.downloader.data.model.SpeedDialEntity
 
@@ -38,9 +39,10 @@ class Converters {
         DownloadSegmentEntity::class,
         BookmarkEntity::class,
         SpeedDialEntity::class,
-        HistoryEntity::class
+        HistoryEntity::class,
+        SearchHistoryEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 @TypeConverters(Converters::class)
@@ -49,6 +51,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun bookmarkDao(): BookmarkDao
     abstract fun speedDialDao(): SpeedDialDao
     abstract fun historyDao(): HistoryDao
+    abstract fun searchHistoryDao(): SearchHistoryDao
 
     companion object {
         val MIGRATION_1_2 = object : Migration(1, 2) {
@@ -84,6 +87,20 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `search_history` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `query` TEXT NOT NULL,
+                        `searchedAt` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         @Volatile
         private var INSTANCE: AppDatabase? = null
 
@@ -94,12 +111,13 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "turbo_browser.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .build()
                     .also { INSTANCE = it }
             }
         }
     }
 }
+
 
 
