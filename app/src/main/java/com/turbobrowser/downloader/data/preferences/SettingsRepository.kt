@@ -5,6 +5,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -26,7 +27,9 @@ data class AppSettings(
     val wifiOnly: Boolean = false,
     val desktopUserAgent: Boolean = false,
     val searchEngine: SearchEngine = SearchEngine.GOOGLE,
-    val autoResumeOnExactRefresh: Boolean = true
+    val autoResumeOnExactRefresh: Boolean = true,
+    val adBlockEnabled: Boolean = true,
+    val customBlockedDomains: Set<String> = emptySet()
 )
 
 class SettingsRepository(private val context: Context) {
@@ -40,6 +43,8 @@ class SettingsRepository(private val context: Context) {
         val DESKTOP_UA = booleanPreferencesKey("desktop_user_agent")
         val SEARCH_ENGINE = stringPreferencesKey("search_engine")
         val AUTO_RESUME_REFRESH = booleanPreferencesKey("auto_resume_on_refresh")
+        val AD_BLOCK_ENABLED = booleanPreferencesKey("ad_block_enabled")
+        val CUSTOM_BLOCKED_DOMAINS = stringSetPreferencesKey("custom_blocked_domains")
     }
 
     val settingsFlow: Flow<AppSettings> = context.dataStore.data.map { prefs ->
@@ -53,7 +58,9 @@ class SettingsRepository(private val context: Context) {
             wifiOnly = prefs[Keys.WIFI_ONLY] ?: false,
             desktopUserAgent = prefs[Keys.DESKTOP_UA] ?: false,
             searchEngine = engine,
-            autoResumeOnExactRefresh = prefs[Keys.AUTO_RESUME_REFRESH] ?: true
+            autoResumeOnExactRefresh = prefs[Keys.AUTO_RESUME_REFRESH] ?: true,
+            adBlockEnabled = prefs[Keys.AD_BLOCK_ENABLED] ?: true,
+            customBlockedDomains = prefs[Keys.CUSTOM_BLOCKED_DOMAINS] ?: emptySet()
         )
     }
 
@@ -90,4 +97,38 @@ class SettingsRepository(private val context: Context) {
     suspend fun setAutoResumeOnExactRefresh(enabled: Boolean) {
         context.dataStore.edit { it[Keys.AUTO_RESUME_REFRESH] = enabled }
     }
+
+    suspend fun setAdBlockEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.AD_BLOCK_ENABLED] = enabled }
+    }
+
+    suspend fun addCustomBlockedDomain(domain: String) {
+        val cleaned = normalizeDomain(domain) ?: return
+        context.dataStore.edit { prefs ->
+            val current = prefs[Keys.CUSTOM_BLOCKED_DOMAINS] ?: emptySet()
+            prefs[Keys.CUSTOM_BLOCKED_DOMAINS] = current + cleaned
+        }
+    }
+
+    suspend fun removeCustomBlockedDomain(domain: String) {
+        val cleaned = domain.trim().lowercase()
+        context.dataStore.edit { prefs ->
+            val current = prefs[Keys.CUSTOM_BLOCKED_DOMAINS] ?: emptySet()
+            prefs[Keys.CUSTOM_BLOCKED_DOMAINS] = current - cleaned
+        }
+    }
+
+    private fun normalizeDomain(raw: String): String? {
+        val trimmed = raw.trim().lowercase()
+            .removePrefix("https://")
+            .removePrefix("http://")
+            .substringBefore('/')
+            .substringBefore('?')
+            .substringBefore('#')
+            .substringBefore(':')
+            .removePrefix("www.")
+            .trim('.')
+        return trimmed.takeIf { it.contains('.') && !it.contains(' ') }
+    }
 }
+

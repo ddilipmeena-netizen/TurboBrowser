@@ -74,6 +74,7 @@ class MainActivity : ComponentActivity() {
                 val selectedTab by viewModel.selectedTab.collectAsStateWithLifecycle()
                 val settings by viewModel.settings.collectAsStateWithLifecycle()
                 val downloads by viewModel.downloads.collectAsStateWithLifecycle()
+                val speedDialItems by viewModel.speedDialItems.collectAsStateWithLifecycle()
                 val bookmarks by viewModel.bookmarks.collectAsStateWithLifecycle()
                 val browserTabs by viewModel.browserTabs.collectAsStateWithLifecycle()
                 val activeBrowserTabId by viewModel.activeBrowserTabId.collectAsStateWithLifecycle()
@@ -161,21 +162,32 @@ class MainActivity : ComponentActivity() {
                             MainTab.BROWSER -> BrowserScreen(
                                 tabs = browserTabs,
                                 activeTabId = activeBrowserTabId,
+                                speedDialItems = speedDialItems,
                                 bookmarks = bookmarks,
                                 downloads = downloads,
                                 refreshMode = refreshMode,
                                 desktopUserAgent = settings.desktopUserAgent,
+                                adBlockEnabled = settings.adBlockEnabled,
+                                customBlockedDomains = settings.customBlockedDomains,
                                 defaultConnections = settings.defaultConnections,
                                 pendingNavCommand = viewModel.pendingNavCommand,
                                 onNavigate = viewModel::navigateActiveTab,
-                                onNewTab = { viewModel.newBrowserTab() },
+                                onNewTab = { incognito -> viewModel.newBrowserTab(incognito = incognito) },
                                 onSelectTab = viewModel::selectBrowserTab,
                                 onCloseTab = viewModel::closeBrowserTab,
+                                onCloseAllIncognito = viewModel::closeAllIncognitoTabs,
                                 onGoHome = viewModel::goHome,
                                 onToggleDesktopUa = { viewModel.setDesktopUserAgent(!settings.desktopUserAgent) },
+                                onToggleAdBlock = { viewModel.setAdBlockEnabled(!settings.adBlockEnabled) },
                                 onToggleBookmark = viewModel::toggleBookmark,
                                 onDeleteBookmark = viewModel::deleteBookmark,
+                                onAddSpeedDial = viewModel::addSpeedDial,
+                                onUpdateSpeedDial = viewModel::updateSpeedDial,
+                                onDeleteSpeedDial = viewModel::deleteSpeedDial,
+                                onMoveSpeedDial = viewModel::moveSpeedDial,
+                                onResetSpeedDial = viewModel::resetSpeedDialDefaults,
                                 onUpdateTabMeta = viewModel::updateBrowserTabMeta,
+                                onBlockedAd = viewModel::incrementBlockedAds,
                                 onDownloadIntercepted = viewModel::onBrowserDownloadIntercepted,
                                 onCancelRefreshMode = viewModel::cancelRefreshMode,
                                 onJumpToDownloads = { viewModel.selectTab(MainTab.DOWNLOADS) }
@@ -205,7 +217,11 @@ class MainActivity : ComponentActivity() {
                                 onWifiOnlyChange = viewModel::setWifiOnly,
                                 onDesktopUaChange = viewModel::setDesktopUserAgent,
                                 onSearchEngineChange = viewModel::setSearchEngine,
-                                onAutoResumeRefreshChange = viewModel::setAutoResumeOnExactRefresh
+                                onAutoResumeRefreshChange = viewModel::setAutoResumeOnExactRefresh,
+                                onAdBlockChange = viewModel::setAdBlockEnabled,
+                                onAddCustomBlockedDomain = viewModel::addCustomBlockedDomain,
+                                onRemoveCustomBlockedDomain = viewModel::removeCustomBlockedDomain,
+                                onOpenIncognitoTab = viewModel::openIncognitoTab
                             )
                         }
 

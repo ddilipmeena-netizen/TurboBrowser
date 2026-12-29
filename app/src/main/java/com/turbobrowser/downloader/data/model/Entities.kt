@@ -78,3 +78,37 @@ data class BookmarkEntity(
     val url: String,
     val createdAt: Long = System.currentTimeMillis()
 )
+
+@Entity(tableName = "speed_dial_items")
+data class SpeedDialEntity(
+    @PrimaryKey(autoGenerate = true)
+    val id: Long = 0L,
+    val title: String,
+    val url: String,
+    val colorHex: Long = 0xFF00E5FFL,
+    val sortOrder: Int = 0,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+object DefaultSpeedDial {
+    val PRESET_COLORS = listOf(
+        0xFF00E5FFL, // Cyan
+        0xFF4285F4L, // Blue
+        0xFF6366F1L, // Indigo
+        0xFF14B8A6L, // Teal
+        0xFF22C55EL, // Green
+        0xFFF97316L, // Orange
+        0xFFEC4899L, // Pink
+        0xFFA855F7L  // Purple
+    )
+
+    fun items(): List<SpeedDialEntity> = listOf(
+        SpeedDialEntity(title = "Google", url = "https://www.google.com", colorHex = 0xFF4285F4L, sortOrder = 0),
+        SpeedDialEntity(title = "GitHub", url = "https://github.com", colorHex = 0xFF6366F1L, sortOrder = 1),
+        SpeedDialEntity(title = "Archive.org", url = "https://archive.org", colorHex = 0xFF0EA5E9L, sortOrder = 2),
+        SpeedDialEntity(title = "Wikipedia", url = "https://www.wikipedia.org", colorHex = 0xFF14B8A6L, sortOrder = 3),
+        SpeedDialEntity(title = "DuckDuckGo", url = "https://duckduckgo.com", colorHex = 0xFFF97316L, sortOrder = 4),
+        SpeedDialEntity(title = "Ubuntu ISO", url = "https://releases.ubuntu.com", colorHex = 0xFFEC4899L, sortOrder = 5)
+    )
+}
+

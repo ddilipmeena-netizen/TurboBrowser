@@ -6,8 +6,10 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.turbobrowser.downloader.TurboBrowserApp
 import com.turbobrowser.downloader.data.model.BookmarkEntity
+import com.turbobrowser.downloader.data.model.DefaultSpeedDial
 import com.turbobrowser.downloader.data.model.DownloadTaskEntity
 import com.turbobrowser.downloader.data.model.DownloadWithSegments
+import com.turbobrowser.downloader.data.model.SpeedDialEntity
 import com.turbobrowser.downloader.data.preferences.AppSettings
 import com.turbobrowser.downloader.data.preferences.SearchEngine
 import com.turbobrowser.downloader.engine.CoordinatorEvent
@@ -35,7 +37,9 @@ data class BrowserTab(
     val title: String = "Speed Dial",
     val url: String = HOME_URL,
     val isLoading: Boolean = false,
-    val progress: Int = 0
+    val progress: Int = 0,
+    val isIncognito: Boolean = false,
+    val blockedAdsCount: Int = 0
 ) {
     companion object {
         const val HOME_URL = "about:turbo-home"
@@ -73,6 +77,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val coordinator = app.coordinator
     private val settingsRepo = app.settingsRepository
     private val bookmarkDao = app.database.bookmarkDao()
+    private val speedDialDao = app.database.speedDialDao()
 
     val settings: StateFlow<AppSettings> = settingsRepo.settingsFlow.stateIn(
         scope = viewModelScope,
@@ -87,6 +92,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     )
 
     val bookmarks: StateFlow<List<BookmarkEntity>> = bookmarkDao.observeBookmarks().stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = emptyList()
+    )
+
+    val speedDialItems: StateFlow<List<SpeedDialEntity>> = speedDialDao.observeAll().stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
         initialValue = emptyList()
@@ -121,6 +132,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         viewModelScope.launch {
+            if (speedDialDao.count() == 0) {
+                speedDialDao.insertAll(DefaultSpeedDial.items())
+            }
+        }
+        viewModelScope.launch {
             coordinator.events.collect { event ->
                 when (event) {
                     is CoordinatorEvent.Toast -> _uiMessages.emit(event.message)
@@ -140,14 +156,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         navigateActiveTab(url)
     }
 
-    fun newBrowserTab(url: String = BrowserTab.HOME_URL) {
-        val tab = BrowserTab(url = url, title = if (url == BrowserTab.HOME_URL) "Speed Dial" else url)
+    fun newBrowserTab(url: String = BrowserTab.HOME_URL, incognito: Boolean = false) {
+        val defaultTitle = when {
+            url != BrowserTab.HOME_URL -> url
+            incognito -> "Incognito"
+            else -> "Speed Dial"
+        }
+        val tab = BrowserTab(url = url, title = defaultTitle, isIncognito = incognito)
         _browserTabs.update { it + tab }
         _activeBrowserTabId.value = tab.id
+        _selectedTab.value = MainTab.BROWSER
         if (url != BrowserTab.HOME_URL) {
             _pendingNavCommand.tryEmit(tab.id to url)
         }
+        if (incognito) {
+            _uiMessages.tryEmit("Opened Incognito tab (history & form data not saved)")
+        }
     }
+
+    fun openIncognitoTab() = newBrowserTab(url = BrowserTab.HOME_URL, incognito = true)
 
     fun selectBrowserTab(id: String) {
         _activeBrowserTabId.value = id
@@ -168,16 +195,38 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun closeAllIncognitoTabs() {
+        val remaining = _browserTabs.value.filterNot { it.isIncognito }
+        if (remaining.isEmpty()) {
+            val replacement = BrowserTab()
+            _browserTabs.value = listOf(replacement)
+            _activeBrowserTabId.value = replacement.id
+        } else {
+            _browserTabs.value = remaining
+            if (remaining.none { it.id == _activeBrowserTabId.value }) {
+                _activeBrowserTabId.value = remaining.last().id
+            }
+        }
+        _uiMessages.tryEmit("Closed all Incognito tabs")
+    }
+
     fun navigateActiveTab(input: String) {
         val resolved = resolveUrlOrSearch(input, settings.value.searchEngine)
         val tabId = _activeBrowserTabId.value
         _browserTabs.update { list ->
-            list.map { if (it.id == tabId) it.copy(url = resolved) else it }
+            list.map { if (it.id == tabId) it.copy(url = resolved, blockedAdsCount = 0) else it }
         }
         _pendingNavCommand.tryEmit(tabId to resolved)
     }
 
-    fun updateBrowserTabMeta(tabId: String, url: String? = null, title: String? = null, isLoading: Boolean? = null, progress: Int? = null) {
+    fun updateBrowserTabMeta(
+        tabId: String,
+        url: String? = null,
+        title: String? = null,
+        isLoading: Boolean? = null,
+        progress: Int? = null,
+        resetBlockedCount: Boolean = false
+    ) {
         _browserTabs.update { list ->
             list.map { tab ->
                 if (tab.id != tabId) tab
@@ -185,8 +234,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     url = url ?: tab.url,
                     title = title?.takeIf { it.isNotBlank() } ?: tab.title,
                     isLoading = isLoading ?: tab.isLoading,
-                    progress = progress ?: tab.progress
+                    progress = progress ?: tab.progress,
+                    blockedAdsCount = if (resetBlockedCount) 0 else tab.blockedAdsCount
                 )
+            }
+        }
+    }
+
+    fun incrementBlockedAds(tabId: String) {
+        _browserTabs.update { list ->
+            list.map { tab ->
+                if (tab.id == tabId) tab.copy(blockedAdsCount = tab.blockedAdsCount + 1) else tab
             }
         }
     }
@@ -194,7 +252,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun goHome() {
         val tabId = _activeBrowserTabId.value
         _browserTabs.update { list ->
-            list.map { if (it.id == tabId) it.copy(url = BrowserTab.HOME_URL, title = "Speed Dial", isLoading = false, progress = 0) else it }
+            list.map {
+                if (it.id == tabId) {
+                    it.copy(
+                        url = BrowserTab.HOME_URL,
+                        title = if (it.isIncognito) "Incognito" else "Speed Dial",
+                        isLoading = false,
+                        progress = 0,
+                        blockedAdsCount = 0
+                    )
+                } else it
+            }
         }
     }
 
@@ -404,6 +472,77 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // Speed Dial CRUD
+    fun addSpeedDial(title: String, rawUrl: String, colorHex: Long) {
+        val cleanUrl = normalizeShortcutUrl(rawUrl) ?: run {
+            _uiMessages.tryEmit("Enter a valid website URL")
+            return
+        }
+        val cleanTitle = title.trim().ifBlank {
+            cleanUrl.removePrefix("https://").removePrefix("http://").removePrefix("www.").substringBefore('/')
+        }
+        viewModelScope.launch {
+            val nextOrder = (speedDialItems.value.maxOfOrNull { it.sortOrder } ?: -1) + 1
+            speedDialDao.insert(
+                SpeedDialEntity(
+                    title = cleanTitle.take(40),
+                    url = cleanUrl,
+                    colorHex = colorHex,
+                    sortOrder = nextOrder
+                )
+            )
+            _uiMessages.emit("Added $cleanTitle to Speed Dial")
+        }
+    }
+
+    fun updateSpeedDial(item: SpeedDialEntity, title: String, rawUrl: String, colorHex: Long) {
+        val cleanUrl = normalizeShortcutUrl(rawUrl) ?: run {
+            _uiMessages.tryEmit("Enter a valid website URL")
+            return
+        }
+        val cleanTitle = title.trim().ifBlank {
+            cleanUrl.removePrefix("https://").removePrefix("http://").removePrefix("www.").substringBefore('/')
+        }
+        viewModelScope.launch {
+            speedDialDao.update(
+                item.copy(
+                    title = cleanTitle.take(40),
+                    url = cleanUrl,
+                    colorHex = colorHex
+                )
+            )
+            _uiMessages.emit("Updated $cleanTitle")
+        }
+    }
+
+    fun deleteSpeedDial(id: Long) {
+        viewModelScope.launch {
+            speedDialDao.deleteById(id)
+        }
+    }
+
+    fun moveSpeedDial(itemId: Long, delta: Int) {
+        viewModelScope.launch {
+            val sorted = speedDialItems.value.sortedWith(compareBy({ it.sortOrder }, { it.id })).toMutableList()
+            val idx = sorted.indexOfFirst { it.id == itemId }
+            if (idx < 0) return@launch
+            val targetIdx = (idx + delta).coerceIn(0, sorted.lastIndex)
+            if (idx == targetIdx) return@launch
+            val moved = sorted.removeAt(idx)
+            sorted.add(targetIdx, moved)
+            sorted.forEachIndexed { index, entity ->
+                speedDialDao.update(entity.copy(sortOrder = index))
+            }
+        }
+    }
+
+    fun resetSpeedDialDefaults() {
+        viewModelScope.launch {
+            speedDialDao.replaceAll(DefaultSpeedDial.items())
+            _uiMessages.emit("Speed Dial reset to defaults")
+        }
+    }
+
     // Settings mutations
     fun setDefaultConnections(value: Int) = viewModelScope.launch { settingsRepo.setDefaultConnections(value) }
     fun setMaxConcurrentDownloads(value: Int) = viewModelScope.launch { settingsRepo.setMaxConcurrentDownloads(value) }
@@ -413,8 +552,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setDesktopUserAgent(enabled: Boolean) = viewModelScope.launch { settingsRepo.setDesktopUserAgent(enabled) }
     fun setSearchEngine(engine: SearchEngine) = viewModelScope.launch { settingsRepo.setSearchEngine(engine) }
     fun setAutoResumeOnExactRefresh(enabled: Boolean) = viewModelScope.launch { settingsRepo.setAutoResumeOnExactRefresh(enabled) }
+    fun setAdBlockEnabled(enabled: Boolean) = viewModelScope.launch {
+        settingsRepo.setAdBlockEnabled(enabled)
+        _uiMessages.emit(if (enabled) "Ad Block enabled" else "Ad Block disabled")
+    }
+    fun addCustomBlockedDomain(domain: String) = viewModelScope.launch {
+        settingsRepo.addCustomBlockedDomain(domain)
+        _uiMessages.emit("Added custom block rule")
+    }
+    fun removeCustomBlockedDomain(domain: String) = viewModelScope.launch {
+        settingsRepo.removeCustomBlockedDomain(domain)
+    }
 
     companion object {
+        fun normalizeShortcutUrl(raw: String): String? {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty() || trimmed.contains(' ')) return null
+            val withScheme = if (trimmed.startsWith("http://", true) || trimmed.startsWith("https://", true)) {
+                trimmed
+            } else {
+                "https://$trimmed"
+            }
+            return withScheme.takeIf { it.contains('.') || it.startsWith("http://localhost", true) }
+        }
+
         fun resolveUrlOrSearch(raw: String, engine: SearchEngine): String {
             val input = raw.trim()
             if (input.isEmpty()) return BrowserTab.HOME_URL

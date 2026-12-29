@@ -12,13 +12,26 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.InputChip
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
@@ -26,13 +39,19 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import com.turbobrowser.downloader.data.preferences.AppSettings
 import com.turbobrowser.downloader.data.preferences.SearchEngine
 import com.turbobrowser.downloader.ui.components.ConnectionCountSelector
 import com.turbobrowser.downloader.ui.theme.CyanTurbo
+import com.turbobrowser.downloader.ui.theme.EmeraldDone
 import com.turbobrowser.downloader.ui.theme.NavyCard
 import com.turbobrowser.downloader.ui.theme.NavyDeep
 import com.turbobrowser.downloader.ui.theme.NavySurface
@@ -49,8 +68,14 @@ fun SettingsScreen(
     onWifiOnlyChange: (Boolean) -> Unit,
     onDesktopUaChange: (Boolean) -> Unit,
     onSearchEngineChange: (SearchEngine) -> Unit,
-    onAutoResumeRefreshChange: (Boolean) -> Unit
+    onAutoResumeRefreshChange: (Boolean) -> Unit,
+    onAdBlockChange: (Boolean) -> Unit,
+    onAddCustomBlockedDomain: (String) -> Unit,
+    onRemoveCustomBlockedDomain: (String) -> Unit,
+    onOpenIncognitoTab: () -> Unit
 ) {
+    var customDomainInput by remember { mutableStateOf("") }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -60,7 +85,7 @@ fun SettingsScreen(
             Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
                 Text("Turbo Settings", style = MaterialTheme.typography.titleLarge)
                 Text(
-                    "Tune parallel connections, speed acceleration, and link-refresh behavior",
+                    "Tune parallel connections, ad blocking, privacy, and link-refresh behavior",
                     style = MaterialTheme.typography.bodySmall
                 )
             }
@@ -71,6 +96,83 @@ fun SettingsScreen(
             contentPadding = PaddingValues(14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = NavyCard),
+                    shape = RoundedCornerShape(16.dp)
+                ) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.Shield, contentDescription = null, tint = EmeraldDone, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Privacy & Ad Block", style = MaterialTheme.typography.titleMedium, color = EmeraldDone)
+                        }
+                        SettingsSwitchRow(
+                            title = "Ad & Tracker Blocker",
+                            subtitle = "Blocks known ad networks, pop-unders, trackers, and collapses ad banners",
+                            checked = settings.adBlockEnabled,
+                            onCheckedChange = onAdBlockChange
+                        )
+                        OutlinedButton(
+                            onClick = onOpenIncognitoTab,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(
+                                Icons.Rounded.VisibilityOff,
+                                contentDescription = null,
+                                tint = Color(0xFFC084FC),
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text("Open New Incognito Tab", color = Color(0xFFC084FC))
+                        }
+
+                        Text("Custom Blocked Domains", style = MaterialTheme.typography.titleMedium)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = customDomainInput,
+                                onValueChange = { customDomainInput = it },
+                                label = { Text("ads.example.com") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Button(
+                                onClick = {
+                                    onAddCustomBlockedDomain(customDomainInput)
+                                    customDomainInput = ""
+                                },
+                                enabled = customDomainInput.contains('.'),
+                                colors = ButtonDefaults.buttonColors(containerColor = EmeraldDone)
+                            ) {
+                                Icon(Icons.Rounded.Add, contentDescription = "Block domain", modifier = Modifier.size(18.dp))
+                            }
+                        }
+
+                        if (settings.customBlockedDomains.isNotEmpty()) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                settings.customBlockedDomains.sorted().forEach { domain ->
+                                    InputChip(
+                                        selected = false,
+                                        onClick = { onRemoveCustomBlockedDomain(domain) },
+                                        label = { Text(domain) },
+                                        trailingIcon = {
+                                            Icon(Icons.Rounded.Close, contentDescription = "Remove", modifier = Modifier.size(14.dp))
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             item {
                 Card(
                     colors = CardDefaults.cardColors(containerColor = NavyCard),

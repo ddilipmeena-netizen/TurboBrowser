@@ -11,6 +11,7 @@ import com.turbobrowser.downloader.data.model.DownloadSegmentEntity
 import com.turbobrowser.downloader.data.model.DownloadStatus
 import com.turbobrowser.downloader.data.model.DownloadTaskEntity
 import com.turbobrowser.downloader.data.model.SegmentStatus
+import com.turbobrowser.downloader.data.model.SpeedDialEntity
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -164,3 +165,34 @@ interface BookmarkDao {
     @Query("SELECT * FROM bookmarks WHERE url = :url LIMIT 1")
     suspend fun findByUrl(url: String): BookmarkEntity?
 }
+
+@Dao
+interface SpeedDialDao {
+    @Query("SELECT * FROM speed_dial_items ORDER BY sortOrder ASC, id ASC")
+    fun observeAll(): Flow<List<SpeedDialEntity>>
+
+    @Query("SELECT COUNT(*) FROM speed_dial_items")
+    suspend fun count(): Int
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(item: SpeedDialEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(items: List<SpeedDialEntity>)
+
+    @Update
+    suspend fun update(item: SpeedDialEntity)
+
+    @Query("DELETE FROM speed_dial_items WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM speed_dial_items")
+    suspend fun deleteAll()
+
+    @Transaction
+    suspend fun replaceAll(items: List<SpeedDialEntity>) {
+        deleteAll()
+        insertAll(items)
+    }
+}
+
