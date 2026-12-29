@@ -56,6 +56,7 @@ import com.turbobrowser.downloader.ui.MainViewModel
 import com.turbobrowser.downloader.ui.components.AddDownloadDialog
 import com.turbobrowser.downloader.ui.components.ConfirmDownloadDialog
 import com.turbobrowser.downloader.ui.components.ConfirmRefreshMatchDialog
+import com.turbobrowser.downloader.ui.components.ExpiredLinkRedirectDialog
 import com.turbobrowser.downloader.ui.components.PasteRefreshLinkDialog
 import com.turbobrowser.downloader.ui.components.StartupAdDialog
 import com.turbobrowser.downloader.ui.screens.BrowserScreen
@@ -123,6 +124,7 @@ class MainActivity : ComponentActivity() {
                 val newsError by viewModel.newsError.collectAsStateWithLifecycle()
                 val showStartupAd by viewModel.showStartupAd.collectAsStateWithLifecycle()
                 val lastClosedTab by viewModel.lastClosedTab.collectAsStateWithLifecycle()
+                val pendingExpiredPrompt by viewModel.pendingExpiredPrompt.collectAsStateWithLifecycle()
 
                 var showAddDialog by remember { mutableStateOf(false) }
                 var pasteRefreshTarget by remember { mutableStateOf<DownloadWithSegments?>(null) }
@@ -312,6 +314,7 @@ class MainActivity : ComponentActivity() {
                                 onDesktopUaChange = viewModel::setDesktopUserAgent,
                                 onSearchEngineChange = viewModel::setSearchEngine,
                                 onAutoResumeRefreshChange = viewModel::setAutoResumeOnExactRefresh,
+                                onPromptRefreshOnExpireChange = viewModel::setPromptRefreshOnExpire,
                                 onAdBlockChange = viewModel::setAdBlockEnabled,
                                 onRedirectGuardChange = viewModel::setRedirectGuardEnabled,
                                 onAddCustomBlockedDomain = viewModel::addCustomBlockedDomain,
@@ -408,6 +411,28 @@ class MainActivity : ComponentActivity() {
                         pageUrl = settings.startupAdPageUrl,
                         onDismiss = viewModel::dismissStartupAd,
                         onOpenUrlInBrowser = viewModel::openExternalUrl
+                    )
+                }
+
+                pendingExpiredPrompt?.let { expiredPrompt ->
+                    ExpiredLinkRedirectDialog(
+                        fileName = expiredPrompt.fileName,
+                        reason = expiredPrompt.reason,
+                        sourcePageUrl = expiredPrompt.sourcePageUrl,
+                        downloadedPercent = expiredPrompt.downloadedPercent,
+                        downloadedLabel = expiredPrompt.downloadedLabel,
+                        retriesAttempted = expiredPrompt.retriesAttempted,
+                        isHardExpiry = expiredPrompt.isHardExpiry,
+                        onOpenSourceSite = viewModel::openSourceSiteForExpiredPrompt,
+                        onPasteNewLink = {
+                            val target = viewModel.findDownloadById(expiredPrompt.taskId)
+                            viewModel.dismissExpiredPrompt()
+                            if (target != null) {
+                                pasteRefreshTarget = target
+                            }
+                        },
+                        onRetryAgain = viewModel::retryExpiredPrompt,
+                        onDismiss = viewModel::dismissExpiredPrompt
                     )
                 }
             }

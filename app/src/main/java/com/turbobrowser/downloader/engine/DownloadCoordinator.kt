@@ -26,6 +26,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -43,7 +44,14 @@ import java.util.concurrent.ConcurrentHashMap
 
 sealed class CoordinatorEvent {
     data class Toast(val message: String) : CoordinatorEvent()
-    data class DownloadExpired(val taskId: Long, val fileName: String, val reason: String) : CoordinatorEvent()
+    data class DownloadExpired(
+        val taskId: Long,
+        val fileName: String,
+        val reason: String,
+        val pageUrl: String? = null,
+        val retriesAttempted: Int = 0,
+        val isHardExpiry: Boolean = true
+    ) : CoordinatorEvent()
     data class DownloadCompleted(val taskId: Long, val fileName: String) : CoordinatorEvent()
 }
 
@@ -394,130 +402,224 @@ class DownloadCoordinator(
     }
 
     private suspend fun runDownloadTask(taskId: Long) {
-        var task = dao.getTaskById(taskId) ?: return
-        val existingSegments = dao.getSegmentsForTask(taskId)
         val settings = settingsRepository.getCurrent()
+        val maxAutoExpireRetries = ExpiredLinkRetryPolicy.allowedAutoRetries(settings.maxRetries)
+        var expireRetries = 0
 
         try {
-            val needsProbe = task.totalBytes <= 0L || existingSegments.isEmpty()
-            if (needsProbe) {
-                dao.updateTaskState(taskId, DownloadStatus.PROBING, task.downloadedBytes)
-                val probe = runCatching {
-                    prober.probe(
-                        url = task.downloadUrl,
-                        userAgent = task.userAgent,
-                        referer = task.referer ?: task.pageUrl,
-                        cookies = task.cookies,
-                        expectedMimeType = task.mimeType
-                    )
-                }.getOrElse { ex ->
-                    dao.updateTaskState(
-                        taskId = taskId,
-                        status = DownloadStatus.FAILED,
-                        downloadedBytes = task.downloadedBytes,
-                        errorMessage = ex.message ?: "Unable to connect to server"
-                    )
-                    return
-                }
+            while (true) {
+                var task = dao.getTaskById(taskId) ?: return
+                val existingSegments = dao.getSegmentsForTask(taskId)
+                val needsProbe = task.totalBytes <= 0L || existingSegments.isEmpty()
 
-                if (probe.isExpired) {
-                    val reason = probe.expirationReason ?: "Download link expired"
-                    dao.updateTaskState(
-                        taskId = taskId,
-                        status = DownloadStatus.EXPIRED,
-                        downloadedBytes = task.downloadedBytes,
-                        expirationReason = reason,
-                        httpStatusCode = probe.httpCode
-                    )
-                    _events.emit(CoordinatorEvent.DownloadExpired(taskId, task.fileName, reason))
-                    return
-                }
-
-                if (probe.httpCode !in 200..299) {
-                    dao.updateTaskState(
-                        taskId = taskId,
-                        status = DownloadStatus.FAILED,
-                        downloadedBytes = task.downloadedBytes,
-                        errorMessage = "Server returned HTTP ${probe.httpCode}",
-                        httpStatusCode = probe.httpCode
-                    )
-                    return
-                }
-
-                val targetFile = if (existingSegments.isEmpty()) {
-                    resolveUniqueFile(getDownloadsDir(), probe.fileName.ifBlank { task.fileName })
-                } else {
-                    File(task.filePath)
-                }
-
-                task = task.copy(
-                    downloadUrl = probe.finalUrl,
-                    fileName = targetFile.name,
-                    filePath = targetFile.absolutePath,
-                    mimeType = probe.mimeType ?: task.mimeType,
-                    totalBytes = probe.totalBytes,
-                    supportsRanges = probe.supportsRanges,
-                    eTag = probe.eTag ?: task.eTag,
-                    lastModified = probe.lastModified ?: task.lastModified,
-                    status = DownloadStatus.DOWNLOADING,
-                    errorMessage = null,
-                    expirationReason = null,
-                    updatedAt = System.currentTimeMillis()
-                )
-                dao.updateTask(task)
-            } else {
-                dao.updateTaskState(taskId, DownloadStatus.DOWNLOADING, task.downloadedBytes)
-                task = task.copy(status = DownloadStatus.DOWNLOADING)
-            }
-
-            val engine = MultiConnectionEngine(
-                client = okHttpClient,
-                persistence = persistence,
-                config = EngineConfig(
-                    dynamicWorkStealing = settings.dynamicWorkStealing,
-                    maxRetries = settings.maxRetries
-                )
-            )
-
-            val result = engine.download(
-                task = task,
-                existingSegments = existingSegments,
-                targetFile = File(task.filePath),
-                onProgress = { snapshot ->
-                    _progressMap.update { current -> current + (taskId to snapshot) }
-                }
-            )
-
-            when (result) {
-                is EngineResult.Completed -> {
-                    dao.markTaskCompleted(taskId, result.totalBytes)
-                    _events.emit(CoordinatorEvent.DownloadCompleted(taskId, task.fileName))
-                    val latestSettings = settingsRepository.getCurrent()
-                    if (latestSettings.autoSaveToPublicDownloads) {
-                        exportToPublicDownloads(task)
+                if (needsProbe) {
+                    dao.updateTaskState(taskId, DownloadStatus.PROBING, task.downloadedBytes)
+                    val probe = runCatching {
+                        prober.probe(
+                            url = task.downloadUrl,
+                            userAgent = task.userAgent,
+                            referer = task.referer ?: task.pageUrl,
+                            cookies = task.cookies,
+                            expectedMimeType = task.mimeType
+                        )
+                    }.getOrElse { ex ->
+                        val reason = ex.message ?: "Unable to connect to server"
+                        if (ExpiredLinkRetryPolicy.shouldAutoRetryBeforePrompt(expireRetries, settings.maxRetries)) {
+                            expireRetries++
+                            _events.emit(CoordinatorEvent.Toast("Connection failed — retrying ($expireRetries/$maxAutoExpireRetries)..."))
+                            delay(ExpiredLinkRetryPolicy.retryDelayMs(expireRetries))
+                            continue
+                        }
+                        dao.updateTaskState(
+                            taskId = taskId,
+                            status = DownloadStatus.FAILED,
+                            downloadedBytes = task.downloadedBytes,
+                            errorMessage = reason
+                        )
+                        if (!task.pageUrl.isNullOrBlank()) {
+                            _events.emit(
+                                CoordinatorEvent.DownloadExpired(
+                                    taskId = taskId,
+                                    fileName = task.fileName,
+                                    reason = reason,
+                                    pageUrl = task.pageUrl,
+                                    retriesAttempted = expireRetries,
+                                    isHardExpiry = false
+                                )
+                            )
+                        }
+                        return
                     }
-                }
-                is EngineResult.Paused -> {
-                    dao.updateTaskState(taskId, DownloadStatus.PAUSED, result.downloadedBytes)
-                }
-                is EngineResult.Expired -> {
-                    dao.updateTaskState(
-                        taskId = taskId,
-                        status = DownloadStatus.EXPIRED,
-                        downloadedBytes = result.downloadedBytes,
-                        expirationReason = result.reason,
-                        httpStatusCode = result.httpCode
+
+                    if (probe.isExpired) {
+                        val reason = probe.expirationReason ?: "Download link expired"
+                        if (ExpiredLinkRetryPolicy.shouldAutoRetryBeforePrompt(expireRetries, settings.maxRetries)) {
+                            expireRetries++
+                            _events.emit(CoordinatorEvent.Toast("Link expired — retrying connection ($expireRetries/$maxAutoExpireRetries)..."))
+                            delay(ExpiredLinkRetryPolicy.retryDelayMs(expireRetries))
+                            continue
+                        }
+                        dao.updateTaskState(
+                            taskId = taskId,
+                            status = DownloadStatus.EXPIRED,
+                            downloadedBytes = task.downloadedBytes,
+                            expirationReason = reason,
+                            httpStatusCode = probe.httpCode
+                        )
+                        _events.emit(
+                            CoordinatorEvent.DownloadExpired(
+                                taskId = taskId,
+                                fileName = task.fileName,
+                                reason = reason,
+                                pageUrl = task.pageUrl,
+                                retriesAttempted = expireRetries,
+                                isHardExpiry = true
+                            )
+                        )
+                        return
+                    }
+
+                    if (probe.httpCode !in 200..299) {
+                        val reason = "Server returned HTTP ${probe.httpCode}"
+                        if (ExpiredLinkRetryPolicy.shouldAutoRetryBeforePrompt(expireRetries, settings.maxRetries)) {
+                            expireRetries++
+                            _events.emit(CoordinatorEvent.Toast("$reason — retrying ($expireRetries/$maxAutoExpireRetries)..."))
+                            delay(ExpiredLinkRetryPolicy.retryDelayMs(expireRetries))
+                            continue
+                        }
+                        dao.updateTaskState(
+                            taskId = taskId,
+                            status = DownloadStatus.FAILED,
+                            downloadedBytes = task.downloadedBytes,
+                            errorMessage = reason,
+                            httpStatusCode = probe.httpCode
+                        )
+                        if (!task.pageUrl.isNullOrBlank()) {
+                            _events.emit(
+                                CoordinatorEvent.DownloadExpired(
+                                    taskId = taskId,
+                                    fileName = task.fileName,
+                                    reason = reason,
+                                    pageUrl = task.pageUrl,
+                                    retriesAttempted = expireRetries,
+                                    isHardExpiry = false
+                                )
+                            )
+                        }
+                        return
+                    }
+
+                    val targetFile = if (existingSegments.isEmpty()) {
+                        resolveUniqueFile(getDownloadsDir(), probe.fileName.ifBlank { task.fileName })
+                    } else {
+                        File(task.filePath)
+                    }
+
+                    task = task.copy(
+                        downloadUrl = probe.finalUrl,
+                        fileName = targetFile.name,
+                        filePath = targetFile.absolutePath,
+                        mimeType = probe.mimeType ?: task.mimeType,
+                        totalBytes = probe.totalBytes,
+                        supportsRanges = probe.supportsRanges,
+                        eTag = probe.eTag ?: task.eTag,
+                        lastModified = probe.lastModified ?: task.lastModified,
+                        status = DownloadStatus.DOWNLOADING,
+                        errorMessage = null,
+                        expirationReason = null,
+                        updatedAt = System.currentTimeMillis()
                     )
-                    _events.emit(CoordinatorEvent.DownloadExpired(taskId, task.fileName, result.reason))
+                    dao.updateTask(task)
+                } else {
+                    dao.updateTaskState(taskId, DownloadStatus.DOWNLOADING, task.downloadedBytes)
+                    task = task.copy(status = DownloadStatus.DOWNLOADING)
                 }
-                is EngineResult.Failed -> {
-                    dao.updateTaskState(
-                        taskId = taskId,
-                        status = DownloadStatus.FAILED,
-                        downloadedBytes = result.downloadedBytes,
-                        errorMessage = result.message,
-                        httpStatusCode = result.httpCode
+
+                val engine = MultiConnectionEngine(
+                    client = okHttpClient,
+                    persistence = persistence,
+                    config = EngineConfig(
+                        dynamicWorkStealing = settings.dynamicWorkStealing,
+                        maxRetries = settings.maxRetries
                     )
+                )
+
+                val result = engine.download(
+                    task = task,
+                    existingSegments = existingSegments,
+                    targetFile = File(task.filePath),
+                    onProgress = { snapshot ->
+                        _progressMap.update { current -> current + (taskId to snapshot) }
+                    }
+                )
+
+                when (result) {
+                    is EngineResult.Completed -> {
+                        dao.markTaskCompleted(taskId, result.totalBytes)
+                        _events.emit(CoordinatorEvent.DownloadCompleted(taskId, task.fileName))
+                        val latestSettings = settingsRepository.getCurrent()
+                        if (latestSettings.autoSaveToPublicDownloads) {
+                            exportToPublicDownloads(task)
+                        }
+                        return
+                    }
+                    is EngineResult.Paused -> {
+                        dao.updateTaskState(taskId, DownloadStatus.PAUSED, result.downloadedBytes)
+                        return
+                    }
+                    is EngineResult.Expired -> {
+                        if (ExpiredLinkRetryPolicy.shouldAutoRetryBeforePrompt(expireRetries, settings.maxRetries)) {
+                            expireRetries++
+                            dao.resetIncompleteSegments(taskId)
+                            _events.emit(
+                                CoordinatorEvent.Toast(
+                                    "Link issue — retrying connection ($expireRetries/$maxAutoExpireRetries)..."
+                                )
+                            )
+                            delay(ExpiredLinkRetryPolicy.retryDelayMs(expireRetries))
+                            continue
+                        }
+                        dao.updateTaskState(
+                            taskId = taskId,
+                            status = DownloadStatus.EXPIRED,
+                            downloadedBytes = result.downloadedBytes,
+                            expirationReason = result.reason,
+                            httpStatusCode = result.httpCode
+                        )
+                        _events.emit(
+                            CoordinatorEvent.DownloadExpired(
+                                taskId = taskId,
+                                fileName = task.fileName,
+                                reason = result.reason,
+                                pageUrl = task.pageUrl,
+                                retriesAttempted = expireRetries,
+                                isHardExpiry = true
+                            )
+                        )
+                        return
+                    }
+                    is EngineResult.Failed -> {
+                        dao.updateTaskState(
+                            taskId = taskId,
+                            status = DownloadStatus.FAILED,
+                            downloadedBytes = result.downloadedBytes,
+                            errorMessage = result.message,
+                            httpStatusCode = result.httpCode
+                        )
+                        if (!task.pageUrl.isNullOrBlank()) {
+                            _events.emit(
+                                CoordinatorEvent.DownloadExpired(
+                                    taskId = taskId,
+                                    fileName = task.fileName,
+                                    reason = result.message,
+                                    pageUrl = task.pageUrl,
+                                    retriesAttempted = settings.maxRetries,
+                                    isHardExpiry = false
+                                )
+                            )
+                        }
+                        return
+                    }
                 }
             }
         } catch (_: CancellationException) {
@@ -527,7 +629,7 @@ class DownloadCoordinator(
             dao.updateTaskState(
                 taskId = taskId,
                 status = DownloadStatus.FAILED,
-                downloadedBytes = latest?.downloadedBytes ?: task.downloadedBytes,
+                downloadedBytes = latest?.downloadedBytes ?: 0L,
                 errorMessage = ex.message ?: "Unexpected download error"
             )
         }

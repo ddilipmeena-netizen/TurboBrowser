@@ -29,6 +29,7 @@ data class AppSettings(
     val desktopUserAgent: Boolean = false,
     val searchEngine: SearchEngine = SearchEngine.GOOGLE,
     val autoResumeOnExactRefresh: Boolean = true,
+    val promptRefreshOnExpire: Boolean = true,
     val adBlockEnabled: Boolean = true,
     val customBlockedDomains: Set<String> = emptySet(),
     val redirectGuardEnabled: Boolean = true,
@@ -58,6 +59,7 @@ class SettingsRepository(private val context: Context) {
         val DESKTOP_UA = booleanPreferencesKey("desktop_user_agent")
         val SEARCH_ENGINE = stringPreferencesKey("search_engine")
         val AUTO_RESUME_REFRESH = booleanPreferencesKey("auto_resume_on_refresh")
+        val PROMPT_REFRESH_ON_EXPIRE = booleanPreferencesKey("prompt_refresh_on_expire")
         val AD_BLOCK_ENABLED = booleanPreferencesKey("ad_block_enabled")
         val CUSTOM_BLOCKED_DOMAINS = stringSetPreferencesKey("custom_blocked_domains")
         val REDIRECT_GUARD_ENABLED = booleanPreferencesKey("redirect_guard_enabled")
@@ -87,6 +89,7 @@ class SettingsRepository(private val context: Context) {
             desktopUserAgent = prefs[Keys.DESKTOP_UA] ?: false,
             searchEngine = engine,
             autoResumeOnExactRefresh = prefs[Keys.AUTO_RESUME_REFRESH] ?: true,
+            promptRefreshOnExpire = prefs[Keys.PROMPT_REFRESH_ON_EXPIRE] ?: true,
             adBlockEnabled = prefs[Keys.AD_BLOCK_ENABLED] ?: true,
             customBlockedDomains = prefs[Keys.CUSTOM_BLOCKED_DOMAINS] ?: emptySet(),
             redirectGuardEnabled = prefs[Keys.REDIRECT_GUARD_ENABLED] ?: true,
@@ -135,6 +138,10 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setAutoResumeOnExactRefresh(enabled: Boolean) {
         context.dataStore.edit { it[Keys.AUTO_RESUME_REFRESH] = enabled }
+    }
+
+    suspend fun setPromptRefreshOnExpire(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.PROMPT_REFRESH_ON_EXPIRE] = enabled }
     }
 
     suspend fun setAdBlockEnabled(enabled: Boolean) {

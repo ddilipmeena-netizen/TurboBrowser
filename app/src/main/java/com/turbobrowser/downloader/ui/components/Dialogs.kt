@@ -518,3 +518,117 @@ fun ConfirmRefreshMatchDialog(
         }
     }
 }
+
+@Composable
+fun ExpiredLinkRedirectDialog(
+    fileName: String,
+    reason: String,
+    sourcePageUrl: String?,
+    downloadedPercent: Int,
+    downloadedLabel: String,
+    retriesAttempted: Int,
+    isHardExpiry: Boolean,
+    onOpenSourceSite: () -> Unit,
+    onPasteNewLink: () -> Unit,
+    onRetryAgain: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val host = remember(sourcePageUrl) {
+        sourcePageUrl?.takeIf { it.isNotBlank() }?.let { url ->
+            runCatching {
+                com.turbobrowser.downloader.browser.RedirectGuard.extractHost(url)
+                    ?: url.removePrefix("https://").removePrefix("http://").substringBefore('/')
+            }.getOrNull()
+        }
+    }
+
+    AlertDialog(
+        containerColor = MaterialTheme.colorScheme.surface,
+        onDismissRequest = onDismiss,
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Rounded.WarningAmber,
+                    contentDescription = null,
+                    tint = AmberExpired,
+                    modifier = Modifier.size(22.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = if (isHardExpiry) "Download Link Expired" else "Download Retries Failed",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = fileName,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+                if (downloadedPercent > 0 || downloadedLabel.isNotBlank()) {
+                    Text(
+                        text = if (downloadedLabel.isNotBlank()) {
+                            "Progress safely saved: $downloadedPercent% ($downloadedLabel)"
+                        } else {
+                            "Progress safely saved: $downloadedPercent%"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = EmeraldDone,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+                val retrySuffix = if (retriesAttempted > 0) {
+                    " • Retried $retriesAttempted ${if (retriesAttempted == 1) "time" else "times"}"
+                } else ""
+                Text(
+                    text = "$reason$retrySuffix",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(2.dp))
+                if (!host.isNullOrBlank()) {
+                    Text(
+                        text = "Open $host in the browser to grab a fresh download link and resume right where you left off?",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                } else {
+                    Text(
+                        text = "No source website was saved for this download. Paste a fresh link to resume from saved progress.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            if (!sourcePageUrl.isNullOrBlank()) {
+                Button(
+                    onClick = onOpenSourceSite,
+                    colors = ButtonDefaults.buttonColors(containerColor = AmberExpired)
+                ) {
+                    Text("Open Site & Refresh")
+                }
+            } else {
+                Button(
+                    onClick = onPasteNewLink,
+                    colors = ButtonDefaults.buttonColors(containerColor = CyanTurbo)
+                ) {
+                    Text("Paste New Link")
+                }
+            }
+        },
+        dismissButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextButton(onClick = onRetryAgain) {
+                    Text("Retry")
+                }
+                TextButton(onClick = onDismiss) {
+                    Text("Later")
+                }
+            }
+        }
+    )
+}
+

@@ -23,11 +23,13 @@ import com.turbobrowser.downloader.data.model.SpeedDialEntity
 import com.turbobrowser.downloader.data.preferences.AppSettings
 import com.turbobrowser.downloader.data.preferences.SearchEngine
 import com.turbobrowser.downloader.engine.CoordinatorEvent
+import com.turbobrowser.downloader.engine.ExpiredLinkRetryPolicy
 import com.turbobrowser.downloader.engine.HttpClientProvider
 import com.turbobrowser.downloader.engine.NewDownloadRequest
 import com.turbobrowser.downloader.engine.ProbeResult
 import com.turbobrowser.downloader.engine.RefreshValidationResult
 import com.turbobrowser.downloader.engine.UrlProber
+import com.turbobrowser.downloader.util.Formatters
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -39,6 +41,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -95,6 +98,17 @@ data class PendingRefreshDecision(
     val referer: String?,
     val userAgent: String?,
     val validation: RefreshValidationResult
+)
+
+data class ExpiredLinkPrompt(
+    val taskId: Long,
+    val fileName: String,
+    val reason: String,
+    val sourcePageUrl: String?,
+    val downloadedPercent: Int,
+    val downloadedLabel: String,
+    val retriesAttempted: Int,
+    val isHardExpiry: Boolean
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -206,6 +220,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _pendingRefreshDecision = MutableStateFlow<PendingRefreshDecision?>(null)
     val pendingRefreshDecision: StateFlow<PendingRefreshDecision?> = _pendingRefreshDecision.asStateFlow()
 
+    private val _expiredPromptQueue = MutableStateFlow<List<ExpiredLinkPrompt>>(emptyList())
+    val pendingExpiredPrompt: StateFlow<ExpiredLinkPrompt?> = _expiredPromptQueue
+        .map { it.firstOrNull() }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
     private val _validatingRefresh = MutableStateFlow(false)
     val validatingRefresh: StateFlow<Boolean> = _validatingRefresh.asStateFlow()
 
@@ -233,11 +252,68 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 when (event) {
                     is CoordinatorEvent.Toast -> _uiMessages.emit(event.message)
                     is CoordinatorEvent.DownloadCompleted -> _uiMessages.emit("Completed: ${event.fileName}")
-                    is CoordinatorEvent.DownloadExpired -> _uiMessages.emit("Link expired: ${event.fileName}")
+                    is CoordinatorEvent.DownloadExpired -> {
+                        val currentSettings = settingsRepo.getCurrent()
+                        val showPopup = ExpiredLinkRetryPolicy.shouldShowRedirectPopup(
+                            isExpired = event.isHardExpiry,
+                            hasSourcePage = !event.pageUrl.isNullOrBlank(),
+                            promptEnabled = currentSettings.promptRefreshOnExpire
+                        )
+                        if (showPopup) {
+                            val item = downloads.value.firstOrNull { it.task.id == event.taskId }
+                            val pct = item?.progressPercent ?: 0
+                            val label = if (item != null && item.downloadedBytes > 0L) {
+                                if (item.totalBytes > 0L) {
+                                    "${Formatters.formatBytes(item.downloadedBytes)} / ${Formatters.formatBytes(item.totalBytes)}"
+                                } else {
+                                    Formatters.formatBytes(item.downloadedBytes)
+                                }
+                            } else ""
+                            val prompt = ExpiredLinkPrompt(
+                                taskId = event.taskId,
+                                fileName = event.fileName,
+                                reason = event.reason,
+                                sourcePageUrl = event.pageUrl ?: item?.task?.pageUrl,
+                                downloadedPercent = pct,
+                                downloadedLabel = label,
+                                retriesAttempted = event.retriesAttempted,
+                                isHardExpiry = event.isHardExpiry
+                            )
+                            _expiredPromptQueue.update { queue ->
+                                if (queue.any { it.taskId == prompt.taskId }) queue else queue + prompt
+                            }
+                        } else {
+                            _uiMessages.emit("Link expired: ${event.fileName}")
+                        }
+                    }
                 }
             }
         }
     }
+
+    fun dismissExpiredPrompt() {
+        _expiredPromptQueue.update { it.drop(1) }
+    }
+
+    fun openSourceSiteForExpiredPrompt() {
+        val prompt = _expiredPromptQueue.value.firstOrNull() ?: return
+        dismissExpiredPrompt()
+        val item = downloads.value.firstOrNull { it.task.id == prompt.taskId }
+        if (item != null) {
+            startBrowserLinkRefresh(item)
+        } else if (!prompt.sourcePageUrl.isNullOrBlank()) {
+            openExternalUrl(prompt.sourcePageUrl)
+        }
+    }
+
+    fun retryExpiredPrompt() {
+        val prompt = _expiredPromptQueue.value.firstOrNull() ?: return
+        dismissExpiredPrompt()
+        coordinator.resume(prompt.taskId)
+    }
+
+    fun findDownloadById(taskId: Long): DownloadWithSegments? =
+        downloads.value.firstOrNull { it.task.id == taskId }
 
     fun dismissStartupAd() {
         _showStartupAd.value = false
@@ -853,6 +929,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setDesktopUserAgent(enabled: Boolean) = viewModelScope.launch { settingsRepo.setDesktopUserAgent(enabled) }
     fun setSearchEngine(engine: SearchEngine) = viewModelScope.launch { settingsRepo.setSearchEngine(engine) }
     fun setAutoResumeOnExactRefresh(enabled: Boolean) = viewModelScope.launch { settingsRepo.setAutoResumeOnExactRefresh(enabled) }
+    fun setPromptRefreshOnExpire(enabled: Boolean) = viewModelScope.launch {
+        settingsRepo.setPromptRefreshOnExpire(enabled)
+        _uiMessages.emit(
+            if (enabled) "Source site redirect popup enabled"
+            else "Source site redirect popup disabled"
+        )
+    }
     fun setAdBlockEnabled(enabled: Boolean) = viewModelScope.launch {
         settingsRepo.setAdBlockEnabled(enabled)
         _uiMessages.emit(if (enabled) "Ad Block enabled" else "Ad Block disabled")

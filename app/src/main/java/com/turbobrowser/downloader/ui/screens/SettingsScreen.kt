@@ -69,6 +69,7 @@ fun SettingsScreen(
     onDesktopUaChange: (Boolean) -> Unit,
     onSearchEngineChange: (SearchEngine) -> Unit,
     onAutoResumeRefreshChange: (Boolean) -> Unit,
+    onPromptRefreshOnExpireChange: (Boolean) -> Unit,
     onAdBlockChange: (Boolean) -> Unit,
     onRedirectGuardChange: (Boolean) -> Unit,
     onAddCustomBlockedDomain: (String) -> Unit,
@@ -423,6 +424,12 @@ fun SettingsScreen(
                             subtitle = "When refreshing an expired download in the browser, resume immediately if size & ETag match",
                             checked = settings.autoResumeOnExactRefresh,
                             onCheckedChange = onAutoResumeRefreshChange
+                        )
+                        SettingsSwitchRow(
+                            title = "Popup to Open Source Site on Expire",
+                            subtitle = "After retrying connections, show a popup to redirect back to the website where the file was downloaded",
+                            checked = settings.promptRefreshOnExpire,
+                            onCheckedChange = onPromptRefreshOnExpireChange
                         )
                         SettingsSwitchRow(
                             title = "Wi-Fi Only Downloads",
