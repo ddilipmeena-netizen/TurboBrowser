@@ -414,7 +414,7 @@ class DownloadCoordinator(
 
                 if (needsProbe) {
                     dao.updateTaskState(taskId, DownloadStatus.PROBING, task.downloadedBytes)
-                    val probe = runCatching {
+                    val probe = try {
                         prober.probe(
                             url = task.downloadUrl,
                             userAgent = task.userAgent,
@@ -422,7 +422,9 @@ class DownloadCoordinator(
                             cookies = task.cookies,
                             expectedMimeType = task.mimeType
                         )
-                    }.getOrElse { ex ->
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (ex: Exception) {
                         val reason = ex.message ?: "Unable to connect to server"
                         if (ExpiredLinkRetryPolicy.shouldAutoRetryBeforePrompt(expireRetries, settings.maxRetries)) {
                             expireRetries++
