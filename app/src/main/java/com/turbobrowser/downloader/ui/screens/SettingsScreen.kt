@@ -67,6 +67,8 @@ fun SettingsScreen(
     onMaxRetriesChange: (Int) -> Unit,
     onWifiOnlyChange: (Boolean) -> Unit,
     onDesktopUaChange: (Boolean) -> Unit,
+    onAddDesktopModeDomain: (String) -> Unit,
+    onRemoveDesktopModeDomain: (String) -> Unit,
     onSearchEngineChange: (SearchEngine) -> Unit,
     onAutoResumeRefreshChange: (Boolean) -> Unit,
     onPromptRefreshOnExpireChange: (Boolean) -> Unit,
@@ -466,11 +468,53 @@ fun SettingsScreen(
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text("Browser", style = MaterialTheme.typography.titleMedium, color = CyanTurbo)
                         SettingsSwitchRow(
-                            title = "Desktop User-Agent",
-                            subtitle = "Request desktop versions of sites for direct download links",
+                            title = "Desktop User-Agent (All Sites)",
+                            subtitle = "Force desktop version on every website. Use the list below for specific sites only.",
                             checked = settings.desktopUserAgent,
                             onCheckedChange = onDesktopUaChange
                         )
+                        var desktopDomainInput by remember { mutableStateOf("") }
+                        Text("Desktop Mode Websites (Per-Site)", style = MaterialTheme.typography.titleMedium)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = desktopDomainInput,
+                                onValueChange = { desktopDomainInput = it },
+                                label = { Text("drive.google.com") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Button(
+                                onClick = {
+                                    onAddDesktopModeDomain(desktopDomainInput)
+                                    desktopDomainInput = ""
+                                },
+                                enabled = desktopDomainInput.contains('.'),
+                                colors = ButtonDefaults.buttonColors(containerColor = CyanTurbo)
+                            ) {
+                                Icon(Icons.Rounded.Add, contentDescription = "Add desktop site", modifier = Modifier.size(18.dp))
+                            }
+                        }
+                        if (settings.desktopModeDomains.isNotEmpty()) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                settings.desktopModeDomains.sorted().forEach { domain ->
+                                    InputChip(
+                                        selected = false,
+                                        onClick = { onRemoveDesktopModeDomain(domain) },
+                                        label = { Text(domain) },
+                                        trailingIcon = {
+                                            Icon(Icons.Rounded.Close, contentDescription = "Remove", modifier = Modifier.size(14.dp))
+                                        }
+                                    )
+                                }
+                            }
+                        }
                         Text("Search Engine", style = MaterialTheme.typography.titleMedium)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             SearchEngine.entries.forEach { engine ->

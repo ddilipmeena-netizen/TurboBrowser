@@ -23,6 +23,7 @@ import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.DesktopWindows
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -41,6 +42,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -71,6 +73,8 @@ fun UcMenuDrawer(
     nightMode: Boolean,
     adBlockEnabled: Boolean,
     redirectGuardEnabled: Boolean,
+    currentSiteHost: String?,
+    isDesktopForSite: Boolean,
     totalBlockedAds: Int,
     totalDownloadedBytes: Long,
     activeDownloadsCount: Int,
@@ -83,6 +87,7 @@ fun UcMenuDrawer(
     onOpenTools: () -> Unit,
     onToggleBookmark: () -> Unit,
     onToggleNightMode: () -> Unit,
+    onToggleDesktopForSite: () -> Unit,
     onRefresh: () -> Unit,
     onToggleAdBlock: () -> Unit,
     onShare: () -> Unit,
@@ -317,7 +322,58 @@ fun UcMenuDrawer(
                     )
                 }
 
-                Spacer(Modifier.height(14.dp))
+                Spacer(Modifier.height(12.dp))
+                if (!isHome && !currentSiteHost.isNullOrBlank()) {
+                    Surface(
+                        color = if (isIncognito) palette.incognitoCard else palette.elevated,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp)
+                            .clickable { onToggleDesktopForSite() }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    Icons.Rounded.DesktopWindows,
+                                    contentDescription = null,
+                                    tint = if (isDesktopForSite) Color(0xFF2196F3) else palette.textSecondary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Column {
+                                    Text(
+                                        text = if (isDesktopForSite) "Desktop Mode ON" else "Desktop Mode OFF",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (isIncognito) Color.White else palette.textPrimary
+                                    )
+                                    Text(
+                                        text = currentSiteHost,
+                                        fontSize = 10.sp,
+                                        color = palette.textSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            Switch(
+                                checked = isDesktopForSite,
+                                onCheckedChange = { onToggleDesktopForSite() }
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                } else {
+                    Spacer(Modifier.height(2.dp))
+                }
                 HorizontalDivider(color = if (isIncognito) Color.White.copy(alpha = 0.1f) else palette.divider)
 
                 // Footer 3-icon Bar: Settings | Close Chevron | Power/Clear Incognito

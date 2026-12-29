@@ -927,6 +927,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setMaxRetries(value: Int) = viewModelScope.launch { settingsRepo.setMaxRetries(value) }
     fun setWifiOnly(enabled: Boolean) = viewModelScope.launch { settingsRepo.setWifiOnly(enabled) }
     fun setDesktopUserAgent(enabled: Boolean) = viewModelScope.launch { settingsRepo.setDesktopUserAgent(enabled) }
+    fun addDesktopModeDomain(domain: String) = viewModelScope.launch {
+        val cleaned = com.turbobrowser.downloader.browser.DesktopModePolicy.normalizeDomain(domain)
+        if (cleaned == null) {
+            _uiMessages.emit("Enter a valid domain like drive.google.com")
+            return@launch
+        }
+        settingsRepo.addDesktopModeDomain(cleaned)
+        _uiMessages.emit("Desktop mode saved for $cleaned")
+    }
+    fun removeDesktopModeDomain(domain: String) = viewModelScope.launch {
+        settingsRepo.removeDesktopModeDomain(domain)
+        _uiMessages.emit("Removed Desktop mode for $domain")
+    }
+    fun toggleDesktopModeForUrl(url: String) = viewModelScope.launch {
+        val host = com.turbobrowser.downloader.browser.DesktopModePolicy.normalizeDomain(url) ?: return@launch
+        val enabled = settingsRepo.toggleDesktopModeDomain(host)
+        if (!enabled && settings.value.desktopUserAgent) {
+            _uiMessages.emit("Removed $host rule (All Sites Desktop Mode is still ON)")
+        } else {
+            _uiMessages.emit(
+                if (enabled) "Desktop mode ON for $host"
+                else "Mobile mode ON for $host"
+            )
+        }
+    }
     fun setSearchEngine(engine: SearchEngine) = viewModelScope.launch { settingsRepo.setSearchEngine(engine) }
     fun setAutoResumeOnExactRefresh(enabled: Boolean) = viewModelScope.launch { settingsRepo.setAutoResumeOnExactRefresh(enabled) }
     fun setPromptRefreshOnExpire(enabled: Boolean) = viewModelScope.launch {

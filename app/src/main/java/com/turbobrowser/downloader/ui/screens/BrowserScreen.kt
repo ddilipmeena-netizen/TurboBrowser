@@ -10,6 +10,7 @@ import android.os.Message
 import android.speech.RecognizerIntent
 import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -126,6 +127,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.turbobrowser.downloader.browser.AdBlocker
+import com.turbobrowser.downloader.browser.DesktopModePolicy
 import com.turbobrowser.downloader.browser.NewsArticle
 import com.turbobrowser.downloader.browser.NewsLanguage
 import com.turbobrowser.downloader.browser.RedirectGuard
@@ -152,6 +154,7 @@ import com.turbobrowser.downloader.ui.theme.EmeraldDone
 import com.turbobrowser.downloader.ui.theme.LocalTurboPalette
 import kotlinx.coroutines.flow.SharedFlow
 import java.io.ByteArrayInputStream
+import java.util.concurrent.ConcurrentHashMap
 
 private val DOWNLOADABLE_EXTENSIONS = setOf(
     "zip", "rar", "7z", "tar", "gz", "bz2", "xz",
@@ -198,6 +201,7 @@ fun BrowserScreen(
     downloads: List<DownloadWithSegments>,
     refreshMode: RefreshModeState?,
     desktopUserAgent: Boolean,
+    desktopModeDomains: Set<String>,
     nightMode: Boolean,
     adBlockEnabled: Boolean,
     redirectGuardEnabled: Boolean,
@@ -218,6 +222,7 @@ fun BrowserScreen(
     onUndoCloseTab: () -> Unit,
     onGoHome: () -> Unit,
     onToggleDesktopUa: () -> Unit,
+    onToggleDesktopForSite: (String) -> Unit,
     onToggleNightMode: () -> Unit,
     onToggleAdBlock: () -> Unit,
     onToggleRedirectGuard: () -> Unit,
@@ -293,11 +298,14 @@ fun BrowserScreen(
     val adBlockState by rememberUpdatedState(adBlockEnabled)
     val redirectGuardState by rememberUpdatedState(redirectGuardEnabled)
     val customDomainsState by rememberUpdatedState(customBlockedDomains)
+    val globalDesktopState by rememberUpdatedState(desktopUserAgent)
+    val desktopModeDomainsState by rememberUpdatedState(desktopModeDomains)
 
     val webViews = remember { mutableStateMapOf<String, WebView>() }
     val webViewIncognitoFlags = remember { mutableStateMapOf<String, Boolean>() }
     val pageVisualReady = remember { mutableStateMapOf<String, Boolean>() }
     val tabPreviews = remember { mutableStateMapOf<String, Bitmap>() }
+    val tabLastUrls = remember { ConcurrentHashMap<String, String>() }
 
     val expiredDownloads = remember(downloads) { downloads.filter { it.task.status == DownloadStatus.EXPIRED } }
     val activeDownloadsCount = remember(downloads) { downloads.count { it.task.status.isActive } }
@@ -332,10 +340,25 @@ fun BrowserScreen(
         }
     }
 
-    fun currentUa(): String = if (desktopUserAgent) {
-        HttpClientProvider.DEFAULT_DESKTOP_USER_AGENT
-    } else {
-        HttpClientProvider.DEFAULT_MOBILE_USER_AGENT
+    fun uaForUrl(url: String?): String =
+        if (DesktopModePolicy.isDesktopEnabled(url, globalDesktopState, desktopModeDomainsState)) {
+            HttpClientProvider.DEFAULT_DESKTOP_USER_AGENT
+        } else {
+            HttpClientProvider.DEFAULT_MOBILE_USER_AGENT
+        }
+
+    fun currentUa(): String = uaForUrl(activeTab.url)
+
+    fun applyDesktopModeForUrl(wv: WebView?, url: String?) {
+        if (wv == null) return
+        val desiredUa = uaForUrl(url)
+        if (wv.settings.userAgentString != desiredUa) {
+            wv.settings.userAgentString = desiredUa
+            wv.settings.useWideViewPort = true
+            wv.settings.loadWithOverviewMode = true
+            wv.settings.textZoom = 100
+            wv.setInitialScale(0)
+        }
     }
 
     fun captureWebViewPreview(id: String, wv: WebView?) {
@@ -359,6 +382,7 @@ fun BrowserScreen(
         val wv = webViews.remove(id) ?: return
         val wasIncognito = webViewIncognitoFlags.remove(id) == true
         pageVisualReady.remove(id)
+        tabLastUrls.remove(id)
         tabPreviews.remove(id)?.let { old ->
             if (!old.isRecycled) old.recycle()
         }
@@ -375,32 +399,36 @@ fun BrowserScreen(
     fun getOrCreateWebView(tab: BrowserTab): WebView {
         return webViews.getOrPut(tab.id) {
             webViewIncognitoFlags[tab.id] = tab.isIncognito
+            tabLastUrls[tab.id] = tab.url
             val initialBg = if (tab.isIncognito) palette.incognitoBg else palette.background
+            val initialUa = uaForUrl(tab.url)
             WebView(context).apply {
                 setBackgroundColor(initialBg.toArgb())
+                setInitialScale(0)
                 settings.apply {
                     javaScriptEnabled = true
                     javaScriptCanOpenWindowsAutomatically = true
                     setSupportMultipleWindows(true)
                     loadWithOverviewMode = true
                     useWideViewPort = true
+                    textZoom = 100
                     setSupportZoom(true)
                     builtInZoomControls = true
                     displayZoomControls = false
                     mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                    userAgentString = currentUa()
-                    // Google Drive & modern download pages require DOM storage for the Download button to work.
-                    domStorageEnabled = !tab.isIncognito
-                    databaseEnabled = !tab.isIncognito
+                    userAgentString = initialUa
+                    // Google Drive & modern SPA download pages require DOM storage & DB in both mobile and desktop mode.
+                    domStorageEnabled = true
+                    databaseEnabled = true
+                    cacheMode = if (tab.isIncognito) WebSettings.LOAD_NO_CACHE else WebSettings.LOAD_DEFAULT
                     if (tab.isIncognito) {
-                        cacheMode = WebSettings.LOAD_NO_CACHE
                         @Suppress("DEPRECATION")
                         saveFormData = false
                     }
                 }
                 CookieManager.getInstance().setAcceptCookie(true)
-                // Always allow third-party cookies for Drive <-> usercontent.google.com download handshake
-                CookieManager.getInstance().setAcceptThirdPartyCookies(this, !tab.isIncognito)
+                // Always allow third-party cookies for Google Drive / usercontent.google.com folder & download handshakes
+                CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
 
                 webViewClient = object : WebViewClient() {
                     override fun shouldInterceptRequest(
@@ -409,8 +437,14 @@ fun BrowserScreen(
                     ): WebResourceResponse? {
                         if (adBlockState && request != null) {
                             val reqUrl = request.url?.toString().orEmpty()
-                            // Never intercept Google Drive or download endpoints.
-                            if (!RedirectGuard.isTrustedDownloadHost(reqUrl) &&
+                            val currentPage = tabLastUrls[tab.id]
+                            val referer = request.requestHeaders?.get("Referer")
+                                ?: request.requestHeaders?.get("referer")
+                            // Skip AdBlocker completely on trusted Google/cloud sites (prevents Drive Desktop Mode white screen!)
+                            val isTrustedContext = RedirectGuard.isTrustedDownloadHost(reqUrl) ||
+                                RedirectGuard.isTrustedDownloadHost(currentPage) ||
+                                RedirectGuard.isTrustedDownloadHost(referer)
+                            if (!isTrustedContext &&
                                 AdBlocker.shouldBlock(reqUrl, request.isForMainFrame, customDomainsState)
                             ) {
                                 mainHandler.post { onBlockedAd(tab.id) }
@@ -436,6 +470,10 @@ fun BrowserScreen(
                             }
                             return true
                         }
+                        // Allow internal browser schemes needed by Google Drive iframes/previews/workers.
+                        if (scheme == "about" || scheme == "blob" || scheme == "data" || scheme == "javascript") {
+                            return false
+                        }
                         if (scheme != "http" && scheme != "https") {
                             return true
                         }
@@ -455,6 +493,8 @@ fun BrowserScreen(
                                 }
                                 return true
                             }
+                            tabLastUrls[tab.id] = target
+                            applyDesktopModeForUrl(view, target)
                         }
                         if (looksLikeDirectDownload(target) && request.isForMainFrame) {
                             onDownloadIntercepted(
@@ -471,6 +511,9 @@ fun BrowserScreen(
                     }
 
                     override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                        if (!url.isNullOrBlank()) {
+                            tabLastUrls[tab.id] = url
+                        }
                         pageVisualReady[tab.id] = false
                         onUpdateTabMeta(tab.id, url, null, true, 10, true)
                     }
@@ -481,7 +524,11 @@ fun BrowserScreen(
                     }
 
                     override fun onPageFinished(view: WebView?, url: String?) {
+                        if (!url.isNullOrBlank()) {
+                            tabLastUrls[tab.id] = url
+                        }
                         pageVisualReady[tab.id] = true
+                        runCatching { CookieManager.getInstance().flush() }
                         onUpdateTabMeta(tab.id, url, view?.title, false, 100, false)
                         if (adBlockState && !RedirectGuard.isTrustedDownloadHost(url)) {
                             view?.evaluateJavascript(AdBlocker.COSMETIC_FILTER_JS, null)
@@ -491,10 +538,23 @@ fun BrowserScreen(
                         }
                         view?.postDelayed({ captureWebViewPreview(tab.id, view) }, 250L)
                     }
+
+                    override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                        val lastUrl = tabLastUrls[tab.id] ?: tab.url
+                        mainHandler.post {
+                            destroyWebView(tab.id)
+                            if (lastUrl.startsWith("http", true)) {
+                                onShowMessage("Page renderer reset — reloading...")
+                                onNavigate(lastUrl)
+                            }
+                        }
+                        return true
+                    }
                 }
 
                 webChromeClient = object : WebChromeClient() {
                     override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                        view?.url?.takeIf { it.isNotBlank() }?.let { tabLastUrls[tab.id] = it }
                         if (newProgress >= 75) {
                             pageVisualReady[tab.id] = true
                         }
@@ -572,9 +632,16 @@ fun BrowserScreen(
         }
     }
 
-    LaunchedEffect(desktopUserAgent) {
-        val ua = currentUa()
-        webViews.values.forEach { wv -> wv.settings.userAgentString = ua }
+    LaunchedEffect(desktopUserAgent, desktopModeDomains) {
+        webViews.forEach { (id, wv) ->
+            val tabUrl = tabLastUrls[id] ?: tabs.firstOrNull { it.id == id }?.url
+            val prevUa = wv.settings.userAgentString
+            applyDesktopModeForUrl(wv, tabUrl)
+            if (id == activeTabId && !tabUrl.isNullOrBlank() && tabUrl != BrowserTab.HOME_URL && prevUa != wv.settings.userAgentString) {
+                pageVisualReady[id] = false
+                wv.reload()
+            }
+        }
     }
 
     LaunchedEffect(nightMode, palette.background, palette.incognitoBg) {
@@ -588,8 +655,11 @@ fun BrowserScreen(
         pendingNavCommand.collect { (tabId, targetUrl) ->
             if (targetUrl != BrowserTab.HOME_URL) {
                 pageVisualReady[tabId] = false
+                tabLastUrls[tabId] = targetUrl
                 val targetTab = tabs.firstOrNull { it.id == tabId } ?: activeTab
-                getOrCreateWebView(targetTab).loadUrl(targetUrl)
+                val wv = getOrCreateWebView(targetTab)
+                applyDesktopModeForUrl(wv, targetUrl)
+                wv.loadUrl(targetUrl)
             }
         }
     }
@@ -1306,6 +1376,8 @@ fun BrowserScreen(
                 nightMode = nightMode,
                 adBlockEnabled = adBlockEnabled,
                 redirectGuardEnabled = redirectGuardEnabled,
+                currentSiteHost = if (isHome) null else DesktopModePolicy.normalizeDomain(activeTab.url),
+                isDesktopForSite = DesktopModePolicy.isDesktopEnabled(activeTab.url, desktopUserAgent, desktopModeDomains),
                 totalBlockedAds = totalBlockedAds,
                 totalDownloadedBytes = totalDownloadedBytes,
                 activeDownloadsCount = activeDownloadsCount,
@@ -1321,6 +1393,9 @@ fun BrowserScreen(
                 onOpenTools = { showToolsDialog = true },
                 onToggleBookmark = { onToggleBookmark(activeTab.title, activeTab.url) },
                 onToggleNightMode = onToggleNightMode,
+                onToggleDesktopForSite = {
+                    if (!isHome) onToggleDesktopForSite(activeTab.url)
+                },
                 onRefresh = {
                     if (!isHome) webViews[activeTab.id]?.reload()
                 },
@@ -1496,10 +1571,23 @@ fun BrowserScreen(
                         }
                         Switch(checked = redirectGuardEnabled, onCheckedChange = { onToggleRedirectGuard() })
                     }
+                    if (!isHome) {
+                        val siteHost = DesktopModePolicy.normalizeDomain(activeTab.url)
+                        if (siteHost != null) {
+                            val siteDesktopOn = DesktopModePolicy.isDesktopEnabled(activeTab.url, desktopUserAgent, desktopModeDomains)
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                                Column(Modifier.weight(1f)) {
+                                    Text("Desktop (This Site)", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
+                                    Text(siteHost, style = MaterialTheme.typography.bodySmall, color = palette.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                Switch(checked = siteDesktopOn, onCheckedChange = { onToggleDesktopForSite(activeTab.url) })
+                            }
+                        }
+                    }
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                         Column(Modifier.weight(1f)) {
-                            Text("Desktop Site", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
-                            Text("Request desktop pages", style = MaterialTheme.typography.bodySmall, color = palette.textSecondary)
+                            Text("Desktop Site (All Sites)", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
+                            Text("Request desktop pages everywhere", style = MaterialTheme.typography.bodySmall, color = palette.textSecondary)
                         }
                         Switch(checked = desktopUserAgent, onCheckedChange = { onToggleDesktopUa() })
                     }

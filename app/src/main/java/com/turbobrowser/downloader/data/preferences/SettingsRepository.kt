@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.turbobrowser.downloader.browser.DesktopModePolicy
 import com.turbobrowser.downloader.browser.NewsLanguage
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -27,6 +28,7 @@ data class AppSettings(
     val maxRetries: Int = 5,
     val wifiOnly: Boolean = false,
     val desktopUserAgent: Boolean = false,
+    val desktopModeDomains: Set<String> = emptySet(),
     val searchEngine: SearchEngine = SearchEngine.GOOGLE,
     val autoResumeOnExactRefresh: Boolean = true,
     val promptRefreshOnExpire: Boolean = true,
@@ -57,6 +59,7 @@ class SettingsRepository(private val context: Context) {
         val MAX_RETRIES = intPreferencesKey("max_retries")
         val WIFI_ONLY = booleanPreferencesKey("wifi_only")
         val DESKTOP_UA = booleanPreferencesKey("desktop_user_agent")
+        val DESKTOP_MODE_DOMAINS = stringSetPreferencesKey("desktop_mode_domains")
         val SEARCH_ENGINE = stringPreferencesKey("search_engine")
         val AUTO_RESUME_REFRESH = booleanPreferencesKey("auto_resume_on_refresh")
         val PROMPT_REFRESH_ON_EXPIRE = booleanPreferencesKey("prompt_refresh_on_expire")
@@ -87,6 +90,7 @@ class SettingsRepository(private val context: Context) {
             maxRetries = (prefs[Keys.MAX_RETRIES] ?: 5).coerceIn(0, 10),
             wifiOnly = prefs[Keys.WIFI_ONLY] ?: false,
             desktopUserAgent = prefs[Keys.DESKTOP_UA] ?: false,
+            desktopModeDomains = prefs[Keys.DESKTOP_MODE_DOMAINS] ?: emptySet(),
             searchEngine = engine,
             autoResumeOnExactRefresh = prefs[Keys.AUTO_RESUME_REFRESH] ?: true,
             promptRefreshOnExpire = prefs[Keys.PROMPT_REFRESH_ON_EXPIRE] ?: true,
@@ -130,6 +134,38 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setDesktopUserAgent(enabled: Boolean) {
         context.dataStore.edit { it[Keys.DESKTOP_UA] = enabled }
+    }
+
+    suspend fun addDesktopModeDomain(domain: String) {
+        val cleaned = DesktopModePolicy.normalizeDomain(domain) ?: return
+        context.dataStore.edit { prefs ->
+            val current = prefs[Keys.DESKTOP_MODE_DOMAINS] ?: emptySet()
+            prefs[Keys.DESKTOP_MODE_DOMAINS] = current + cleaned
+        }
+    }
+
+    suspend fun removeDesktopModeDomain(domain: String) {
+        val cleaned = DesktopModePolicy.normalizeDomain(domain) ?: domain.trim().lowercase()
+        context.dataStore.edit { prefs ->
+            val current = prefs[Keys.DESKTOP_MODE_DOMAINS] ?: emptySet()
+            prefs[Keys.DESKTOP_MODE_DOMAINS] = current - cleaned
+        }
+    }
+
+    suspend fun toggleDesktopModeDomain(urlOrDomain: String): Boolean {
+        val cleaned = DesktopModePolicy.normalizeDomain(urlOrDomain) ?: return false
+        var nowEnabled = false
+        context.dataStore.edit { prefs ->
+            val current = prefs[Keys.DESKTOP_MODE_DOMAINS] ?: emptySet()
+            if (cleaned in current) {
+                prefs[Keys.DESKTOP_MODE_DOMAINS] = current - cleaned
+                nowEnabled = false
+            } else {
+                prefs[Keys.DESKTOP_MODE_DOMAINS] = current + cleaned
+                nowEnabled = true
+            }
+        }
+        return nowEnabled
     }
 
     suspend fun setSearchEngine(engine: SearchEngine) {
