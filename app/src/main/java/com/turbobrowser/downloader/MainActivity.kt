@@ -299,6 +299,7 @@ class MainActivity : ComponentActivity() {
                                 onPauseAll = viewModel.coordinator::pauseAll,
                                 onResumeAll = viewModel.coordinator::resumeAll,
                                 onDelete = viewModel.coordinator::delete,
+                                onClearCompleted = viewModel.coordinator::deleteCompleted,
                                 onRefreshInBrowser = viewModel::startBrowserLinkRefresh,
                                 onPasteNewLink = { pasteRefreshTarget = it },
                                 onOpenFile = { viewModel.coordinator.openDownloadedFile(it) },

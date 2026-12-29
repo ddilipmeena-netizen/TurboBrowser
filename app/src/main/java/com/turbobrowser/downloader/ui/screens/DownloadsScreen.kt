@@ -36,6 +36,7 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.SaveAlt
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -91,6 +92,7 @@ fun DownloadsScreen(
     onPauseAll: () -> Unit,
     onResumeAll: () -> Unit,
     onDelete: (Long, Boolean) -> Unit,
+    onClearCompleted: (Boolean) -> Unit,
     onRefreshInBrowser: (DownloadWithSegments) -> Unit,
     onPasteNewLink: (DownloadWithSegments) -> Unit,
     onOpenFile: (DownloadTaskEntity) -> Unit,
@@ -98,6 +100,8 @@ fun DownloadsScreen(
     onExportFile: (DownloadTaskEntity) -> Unit
 ) {
     var selectedFilter by remember { mutableStateOf(DownloadFilter.ALL) }
+    var deleteTarget by remember { mutableStateOf<DownloadWithSegments?>(null) }
+    var showClearCompletedDialog by remember { mutableStateOf(false) }
 
     val activeItems = remember(downloads) { downloads.filter { it.task.status.isActive } }
     val expiredItems = remember(downloads) { downloads.filter { it.task.status == DownloadStatus.EXPIRED } }
@@ -139,7 +143,7 @@ fun DownloadsScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text("Turbo Downloads", style = MaterialTheme.typography.titleLarge)
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -161,6 +165,11 @@ fun DownloadsScreen(
                                 TextButton(onClick = onPauseAll) { Text("Pause All") }
                             } else if (downloads.any { it.task.status == DownloadStatus.PAUSED }) {
                                 TextButton(onClick = onResumeAll) { Text("Resume All", color = CyanTurbo) }
+                            }
+                            if (completedItems.isNotEmpty()) {
+                                TextButton(onClick = { showClearCompletedDialog = true }) {
+                                    Text("Clear Done", color = CoralError)
+                                }
                             }
                         }
                     }
@@ -221,7 +230,7 @@ fun DownloadsScreen(
                             item = item,
                             onPause = { onPause(item.task.id) },
                             onResume = { onResume(item.task.id) },
-                            onDelete = { deleteFile -> onDelete(item.task.id, deleteFile) },
+                            onRequestDelete = { deleteTarget = item },
                             onRefreshInBrowser = { onRefreshInBrowser(item) },
                             onPasteNewLink = { onPasteNewLink(item) },
                             onOpenFile = { onOpenFile(item.task) },
@@ -233,6 +242,104 @@ fun DownloadsScreen(
             }
         }
     }
+
+    deleteTarget?.let { target ->
+        val task = target.task
+        val isCompleted = task.status == DownloadStatus.COMPLETED
+        val sizeText = Formatters.formatBytes(target.downloadedBytes.coerceAtLeast(0L))
+        AlertDialog(
+            containerColor = MaterialTheme.colorScheme.surface,
+            onDismissRequest = { deleteTarget = null },
+            title = {
+                Text(
+                    text = if (isCompleted) "Delete Downloaded File?" else "Remove Download?",
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(task.fileName, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        text = if (isCompleted) {
+                            "Size: $sizeText. Delete the file from your phone (including auto-saved Downloads copy) to free storage, or only remove it from this list."
+                        } else {
+                            "$sizeText downloaded so far. Cancel and remove this download?"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        deleteTarget = null
+                        onDelete(task.id, true)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = CoralError)
+                ) {
+                    Text(if (isCompleted) "Delete File" else "Remove & Delete", color = Color.White)
+                }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(
+                        onClick = {
+                            deleteTarget = null
+                            onDelete(task.id, false)
+                        }
+                    ) {
+                        Text(if (isCompleted) "Keep File" else "List Only")
+                    }
+                    TextButton(onClick = { deleteTarget = null }) {
+                        Text("Cancel")
+                    }
+                }
+            }
+        )
+    }
+
+    if (showClearCompletedDialog) {
+        val totalCompletedBytes = completedItems.sumOf { it.downloadedBytes.coerceAtLeast(0L) }
+        AlertDialog(
+            containerColor = MaterialTheme.colorScheme.surface,
+            onDismissRequest = { showClearCompletedDialog = false },
+            title = { Text("Clear Completed (${completedItems.size})?", fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    text = "Total size: ${Formatters.formatBytes(totalCompletedBytes)}. You can delete all finished files from storage to free space, or only clear them from this list.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showClearCompletedDialog = false
+                        onClearCompleted(true)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = CoralError)
+                ) {
+                    Text("Delete All Files", color = Color.White)
+                }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(
+                        onClick = {
+                            showClearCompletedDialog = false
+                            onClearCompleted(false)
+                        }
+                    ) {
+                        Text("Keep Files")
+                    }
+                    TextButton(onClick = { showClearCompletedDialog = false }) {
+                        Text("Cancel")
+                    }
+                }
+            }
+        )
+    }
 }
 
 @Composable
@@ -240,7 +347,7 @@ private fun DownloadCard(
     item: DownloadWithSegments,
     onPause: () -> Unit,
     onResume: () -> Unit,
-    onDelete: (Boolean) -> Unit,
+    onRequestDelete: () -> Unit,
     onRefreshInBrowser: () -> Unit,
     onPasteNewLink: () -> Unit,
     onOpenFile: () -> Unit,
@@ -324,22 +431,31 @@ private fun DownloadCard(
                     }
                 }
 
-                // Quick primary action icon
-                when {
-                    task.status.isActive -> {
-                        IconButton(onClick = onPause) {
-                            Icon(Icons.Rounded.Pause, contentDescription = "Pause", tint = CyanTurbo)
+                // Quick primary action icons (always show Remove/Delete!)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    when {
+                        task.status.isActive -> {
+                            IconButton(onClick = onPause) {
+                                Icon(Icons.Rounded.Pause, contentDescription = "Pause", tint = CyanTurbo)
+                            }
+                        }
+                        task.status == DownloadStatus.PAUSED || task.status == DownloadStatus.FAILED -> {
+                            IconButton(onClick = onResume) {
+                                Icon(Icons.Rounded.PlayArrow, contentDescription = "Resume", tint = CyanTurbo)
+                            }
+                        }
+                        task.status == DownloadStatus.COMPLETED -> {
+                            IconButton(onClick = onOpenFile) {
+                                Icon(Icons.Rounded.FolderOpen, contentDescription = "Open", tint = EmeraldDone)
+                            }
                         }
                     }
-                    task.status == DownloadStatus.PAUSED || task.status == DownloadStatus.FAILED -> {
-                        IconButton(onClick = onResume) {
-                            Icon(Icons.Rounded.PlayArrow, contentDescription = "Resume", tint = CyanTurbo)
-                        }
-                    }
-                    task.status == DownloadStatus.COMPLETED -> {
-                        IconButton(onClick = onOpenFile) {
-                            Icon(Icons.Rounded.FolderOpen, contentDescription = "Open", tint = EmeraldDone)
-                        }
+                    IconButton(onClick = onRequestDelete) {
+                        Icon(
+                            Icons.Rounded.DeleteOutline,
+                            contentDescription = if (task.status == DownloadStatus.COMPLETED) "Delete file" else "Remove download",
+                            tint = CoralError.copy(alpha = 0.85f)
+                        )
                     }
                 }
             }
@@ -505,7 +621,7 @@ private fun DownloadCard(
                             TextButton(onClick = onExportFile) {
                                 Icon(Icons.Rounded.SaveAlt, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("Save to Downloads")
+                                Text("Save")
                             }
                             TextButton(onClick = onShareFile) {
                                 Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -520,8 +636,10 @@ private fun DownloadCard(
                             }
                         }
                         Spacer(Modifier.weight(1f))
-                        IconButton(onClick = { onDelete(true) }) {
-                            Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete", tint = CoralError)
+                        TextButton(onClick = onRequestDelete) {
+                            Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = CoralError, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(if (task.status == DownloadStatus.COMPLETED) "Delete File" else "Remove", color = CoralError)
                         }
                     }
                 }

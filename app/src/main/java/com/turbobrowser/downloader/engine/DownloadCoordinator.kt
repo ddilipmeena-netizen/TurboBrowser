@@ -267,11 +267,125 @@ class DownloadCoordinator(
             _progressMap.update { it - taskId }
             val task = dao.getTaskById(taskId)
             dao.deleteTaskById(taskId)
-            if (deleteFile && task != null) {
-                runCatching { File(task.filePath).delete() }
+            if (task != null) {
+                if (deleteFile) {
+                    val freed = deleteTaskFiles(task)
+                    val msg = if (freed > 0L) {
+                        "Deleted ${task.fileName} (freed ${com.turbobrowser.downloader.util.Formatters.formatBytes(freed)})"
+                    } else {
+                        "Deleted ${task.fileName}"
+                    }
+                    _events.emit(CoordinatorEvent.Toast(msg))
+                } else {
+                    _events.emit(CoordinatorEvent.Toast("Removed ${task.fileName} from list"))
+                }
             }
             scheduleQueue()
         }
+    }
+
+    fun deleteCompleted(deleteFiles: Boolean) {
+        scope.launch {
+            val completed = dao.getTasksByStatus(listOf(DownloadStatus.COMPLETED))
+            if (completed.isEmpty()) return@launch
+            var totalFreed = 0L
+            for (task in completed) {
+                activeJobs.remove(task.id)?.let { job ->
+                    job.cancel()
+                    job.join()
+                }
+                _progressMap.update { it - task.id }
+                dao.deleteTaskById(task.id)
+                if (deleteFiles) {
+                    totalFreed += deleteTaskFiles(task)
+                }
+            }
+            val msg = if (deleteFiles && totalFreed > 0L) {
+                "Deleted ${completed.size} completed file(s) (freed ${com.turbobrowser.downloader.util.Formatters.formatBytes(totalFreed)})"
+            } else if (deleteFiles) {
+                "Deleted ${completed.size} completed file(s)"
+            } else {
+                "Cleared ${completed.size} completed item(s) from list"
+            }
+            _events.emit(CoordinatorEvent.Toast(msg))
+        }
+    }
+
+    private suspend fun deleteTaskFiles(task: DownloadTaskEntity): Long = withContext(Dispatchers.IO) {
+        var freedBytes = 0L
+        runCatching {
+            val internal = File(task.filePath)
+            if (internal.exists()) {
+                val len = internal.length()
+                if (internal.delete()) freedBytes += len
+            }
+        }
+        // Also remove any auto-saved copy in custom SAF folder or public Downloads folder.
+        val settings = settingsRepository.getCurrent()
+        val folderUriStr = settings.downloadFolderUri
+        if (!folderUriStr.isNullOrBlank()) {
+            runCatching {
+                val treeUri = Uri.parse(folderUriStr)
+                val parentDocId = DocumentsContract.getTreeDocumentId(treeUri)
+                val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
+                val projection = arrayOf(
+                    DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                    DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                    DocumentsContract.Document.COLUMN_SIZE
+                )
+                context.contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+                    val idCol = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                    val nameCol = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                    val sizeCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
+                    while (cursor.moveToNext()) {
+                        val docName = cursor.getString(nameCol)
+                        if (docName == task.fileName) {
+                            val docId = cursor.getString(idCol)
+                            val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+                            val docSize = if (sizeCol >= 0) cursor.getLong(sizeCol) else 0L
+                            if (DocumentsContract.deleteDocument(context.contentResolver, docUri)) {
+                                if (freedBytes == 0L) freedBytes += docSize.coerceAtLeast(0L)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            runCatching {
+                val resolver = context.contentResolver
+                val projection = arrayOf(MediaStore.Downloads._ID, MediaStore.Downloads.SIZE)
+                val selection = "${MediaStore.Downloads.DISPLAY_NAME} = ? AND (${MediaStore.Downloads.RELATIVE_PATH} = ? OR ${MediaStore.Downloads.RELATIVE_PATH} = ?)"
+                val args = arrayOf(
+                    task.fileName,
+                    "${Environment.DIRECTORY_DOWNLOADS}/TurboBrowser/",
+                    "${Environment.DIRECTORY_DOWNLOADS}/"
+                )
+                resolver.query(MediaStore.Downloads.EXTERNAL_CONTENT_URI, projection, selection, args, null)?.use { cursor ->
+                    val idCol = cursor.getColumnIndexOrThrow(MediaStore.Downloads._ID)
+                    val sizeCol = cursor.getColumnIndex(MediaStore.Downloads.SIZE)
+                    while (cursor.moveToNext()) {
+                        val rowId = cursor.getLong(idCol)
+                        val rowSize = if (sizeCol >= 0) cursor.getLong(sizeCol) else 0L
+                        val itemUri = Uri.withAppendedPath(MediaStore.Downloads.EXTERNAL_CONTENT_URI, rowId.toString())
+                        if (resolver.delete(itemUri, null, null) > 0 && freedBytes == 0L) {
+                            freedBytes += rowSize.coerceAtLeast(0L)
+                        }
+                    }
+                }
+            }
+        } else {
+            runCatching {
+                val base = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                listOf(File(File(base, "TurboBrowser"), task.fileName), File(base, task.fileName)).forEach { f ->
+                    if (f.exists()) {
+                        val len = f.length()
+                        if (f.delete() && freedBytes == 0L) freedBytes += len
+                    }
+                }
+            }
+        }
+        freedBytes
     }
 
     fun updateConnectionCount(taskId: Long, connections: Int) {
