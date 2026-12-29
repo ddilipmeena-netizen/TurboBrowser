@@ -191,6 +191,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     )
     val activeBrowserTabId: StateFlow<String> = _activeBrowserTabId.asStateFlow()
 
+    private val _lastClosedTab = MutableStateFlow<BrowserTab?>(null)
+    val lastClosedTab: StateFlow<BrowserTab?> = _lastClosedTab.asStateFlow()
+
     private val _pendingNavCommand = MutableSharedFlow<Pair<String, String>>(extraBufferCapacity = 8)
     val pendingNavCommand: SharedFlow<Pair<String, String>> = _pendingNavCommand.asSharedFlow()
 
@@ -349,6 +352,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun closeBrowserTab(id: String) {
         val current = _browserTabs.value
+        val closing = current.firstOrNull { it.id == id }
+        if (closing != null && !closing.isIncognito && closing.url != BrowserTab.HOME_URL) {
+            _lastClosedTab.value = closing
+        }
         if (current.size <= 1) {
             val replacement = BrowserTab()
             _browserTabs.value = listOf(replacement)
@@ -362,6 +369,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _activeBrowserTabId.value = remaining.last().id
         }
         persistSessionNow()
+    }
+
+    fun reopenLastClosedTab() {
+        val closed = _lastClosedTab.value ?: return
+        _lastClosedTab.value = null
+        val restored = closed.copy(isLoading = false, progress = 0)
+        _browserTabs.update { it + restored }
+        _activeBrowserTabId.value = restored.id
+        persistSessionNow()
+        if (restored.url != BrowserTab.HOME_URL) {
+            _pendingNavCommand.tryEmit(restored.id to restored.url)
+        }
+    }
+
+    fun closeAllTabs() {
+        val replacement = BrowserTab()
+        _browserTabs.value = listOf(replacement)
+        _activeBrowserTabId.value = replacement.id
+        _lastClosedTab.value = null
+        persistSessionNow()
+        _uiMessages.tryEmit("All tabs closed")
     }
 
     fun closeAllIncognitoTabs() {

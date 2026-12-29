@@ -122,6 +122,7 @@ class MainActivity : ComponentActivity() {
                 val newsLoading by viewModel.newsLoading.collectAsStateWithLifecycle()
                 val newsError by viewModel.newsError.collectAsStateWithLifecycle()
                 val showStartupAd by viewModel.showStartupAd.collectAsStateWithLifecycle()
+                val lastClosedTab by viewModel.lastClosedTab.collectAsStateWithLifecycle()
 
                 var showAddDialog by remember { mutableStateOf(false) }
                 var pasteRefreshTarget by remember { mutableStateOf<DownloadWithSegments?>(null) }
@@ -225,6 +226,7 @@ class MainActivity : ComponentActivity() {
                             MainTab.BROWSER -> BrowserScreen(
                                 tabs = browserTabs,
                                 activeTabId = activeBrowserTabId,
+                                lastClosedTab = lastClosedTab,
                                 speedDialItems = speedDialItems,
                                 bookmarks = bookmarks,
                                 historyItems = historyItems,
@@ -255,6 +257,8 @@ class MainActivity : ComponentActivity() {
                                 onSelectTab = viewModel::selectBrowserTab,
                                 onCloseTab = viewModel::closeBrowserTab,
                                 onCloseAllIncognito = viewModel::closeAllIncognitoTabs,
+                                onCloseAllTabs = viewModel::closeAllTabs,
+                                onUndoCloseTab = viewModel::reopenLastClosedTab,
                                 onGoHome = viewModel::goHome,
                                 onToggleDesktopUa = { viewModel.setDesktopUserAgent(!settings.desktopUserAgent) },
                                 onToggleNightMode = { viewModel.setNightMode(!settings.nightMode) },

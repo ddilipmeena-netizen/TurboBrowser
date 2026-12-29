@@ -3,6 +3,7 @@ package com.turbobrowser.downloader.ui.screens
 import android.annotation.SuppressLint
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.os.Handler
 import android.os.Looper
 import android.os.Message
@@ -144,6 +145,7 @@ import com.turbobrowser.downloader.ui.components.HistoryDialog
 import com.turbobrowser.downloader.ui.components.SpeedDialEditorDialog
 import com.turbobrowser.downloader.ui.components.TabHistoryEntry
 import com.turbobrowser.downloader.ui.components.UcMenuDrawer
+import com.turbobrowser.downloader.ui.components.UcTabSwitcher
 import com.turbobrowser.downloader.ui.theme.AmberExpired
 import com.turbobrowser.downloader.ui.theme.CoralError
 import com.turbobrowser.downloader.ui.theme.EmeraldDone
@@ -181,6 +183,7 @@ private enum class SpecialTileKind { DOWNLOAD, ALL_SITES }
 fun BrowserScreen(
     tabs: List<BrowserTab>,
     activeTabId: String,
+    lastClosedTab: BrowserTab?,
     speedDialItems: List<SpeedDialEntity>,
     bookmarks: List<BookmarkEntity>,
     historyItems: List<HistoryEntity>,
@@ -211,6 +214,8 @@ fun BrowserScreen(
     onSelectTab: (String) -> Unit,
     onCloseTab: (String) -> Unit,
     onCloseAllIncognito: () -> Unit,
+    onCloseAllTabs: () -> Unit,
+    onUndoCloseTab: () -> Unit,
     onGoHome: () -> Unit,
     onToggleDesktopUa: () -> Unit,
     onToggleNightMode: () -> Unit,
@@ -292,6 +297,7 @@ fun BrowserScreen(
     val webViews = remember { mutableStateMapOf<String, WebView>() }
     val webViewIncognitoFlags = remember { mutableStateMapOf<String, Boolean>() }
     val pageVisualReady = remember { mutableStateMapOf<String, Boolean>() }
+    val tabPreviews = remember { mutableStateMapOf<String, Bitmap>() }
 
     val expiredDownloads = remember(downloads) { downloads.filter { it.task.status == DownloadStatus.EXPIRED } }
     val activeDownloadsCount = remember(downloads) { downloads.count { it.task.status.isActive } }
@@ -332,10 +338,30 @@ fun BrowserScreen(
         HttpClientProvider.DEFAULT_MOBILE_USER_AGENT
     }
 
+    fun captureWebViewPreview(id: String, wv: WebView?) {
+        if (wv == null || wv.width <= 0 || wv.height <= 0) return
+        runCatching {
+            val targetW = 360
+            val scale = targetW.toFloat() / wv.width.toFloat()
+            val targetH = (wv.height * scale).toInt().coerceIn(360, 680)
+            val bmp = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.RGB_565)
+            val canvas = Canvas(bmp)
+            canvas.scale(scale, scale)
+            canvas.translate(-wv.scrollX.toFloat(), -wv.scrollY.toFloat())
+            wv.draw(canvas)
+            tabPreviews.put(id, bmp)?.let { old ->
+                if (!old.isRecycled) old.recycle()
+            }
+        }
+    }
+
     fun destroyWebView(id: String) {
         val wv = webViews.remove(id) ?: return
         val wasIncognito = webViewIncognitoFlags.remove(id) == true
         pageVisualReady.remove(id)
+        tabPreviews.remove(id)?.let { old ->
+            if (!old.isRecycled) old.recycle()
+        }
         if (wasIncognito) {
             runCatching {
                 wv.clearHistory()
@@ -463,6 +489,7 @@ fun BrowserScreen(
                         if (redirectGuardState && !RedirectGuard.isTrustedDownloadHost(url)) {
                             view?.evaluateJavascript(RedirectGuard.POPUP_AND_REDIRECT_GUARD_JS, null)
                         }
+                        view?.postDelayed({ captureWebViewPreview(tab.id, view) }, 250L)
                     }
                 }
 
@@ -1242,7 +1269,12 @@ fun BrowserScreen(
                                 .size(24.dp)
                                 .clip(RoundedCornerShape(6.dp))
                                 .border(1.6.dp, if (isIncognito) palette.incognitoAccent else palette.textPrimary, RoundedCornerShape(6.dp))
-                                .clickable { showTabSwitcher = true },
+                                .clickable {
+                                    if (!isHome) {
+                                        captureWebViewPreview(activeTab.id, webViews[activeTab.id])
+                                    }
+                                    showTabSwitcher = true
+                                },
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
@@ -1306,6 +1338,29 @@ fun BrowserScreen(
                         onRequestExit()
                     }
                 }
+            )
+        }
+
+        // Full-screen UC Browser Tab Switcher Card Carousel
+        androidx.compose.animation.AnimatedVisibility(
+            visible = showTabSwitcher,
+            enter = fadeIn(animationSpec = tween(160)),
+            exit = fadeOut(animationSpec = tween(140)),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            UcTabSwitcher(
+                tabs = tabs,
+                activeTabId = activeTabId,
+                speedDialItems = speedDialItems,
+                tabPreviews = tabPreviews,
+                lastClosedTab = lastClosedTab,
+                onSelectTab = onSelectTab,
+                onCloseTab = onCloseTab,
+                onNewTab = onNewTab,
+                onCloseAllIncognito = onCloseAllIncognito,
+                onCloseAllTabs = onCloseAllTabs,
+                onUndoCloseTab = onUndoCloseTab,
+                onDismiss = { showTabSwitcher = false }
             )
         }
     }
@@ -1451,69 +1506,6 @@ fun BrowserScreen(
                 }
             },
             confirmButton = { TextButton(onClick = { showToolsDialog = false }) { Text("Done") } }
-        )
-    }
-
-    // Tab Switcher Dialog
-    if (showTabSwitcher) {
-        AlertDialog(
-            containerColor = palette.surface,
-            onDismissRequest = { showTabSwitcher = false },
-            title = {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("Open Tabs (${tabs.size})", color = palette.textPrimary)
-                    if (incognitoCount > 0) {
-                        TextButton(onClick = { onCloseAllIncognito(); showTabSwitcher = false }) {
-                            Text("Clear Incognito", color = palette.incognitoAccent, style = MaterialTheme.typography.labelMedium)
-                        }
-                    }
-                }
-            },
-            text = {
-                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(tabs, key = { it.id }) { tab ->
-                        val isCurrent = tab.id == activeTabId
-                        val tabBg = when {
-                            tab.isIncognito && isCurrent -> palette.incognitoAccent.copy(alpha = 0.25f)
-                            tab.isIncognito -> palette.incognitoCard
-                            isCurrent -> palette.primary.copy(alpha = 0.14f)
-                            else -> palette.card
-                        }
-                        Surface(
-                            color = tabBg,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.fillMaxWidth().clickable {
-                                onSelectTab(tab.id)
-                                showTabSwitcher = false
-                            }
-                        ) {
-                            Row(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    imageVector = if (tab.isIncognito) Icons.Rounded.VisibilityOff else Icons.Rounded.Language,
-                                    contentDescription = null,
-                                    tint = if (tab.isIncognito) palette.incognitoAccent else if (isCurrent) palette.primary else palette.textSecondary,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(Modifier.width(10.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(tab.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
-                                    Text(if (tab.url == BrowserTab.HOME_URL) (if (tab.isIncognito) "Incognito Home" else "Home") else tab.url, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = palette.textSecondary)
-                                }
-                                IconButton(onClick = { onCloseTab(tab.id) }, modifier = Modifier.size(30.dp)) {
-                                    Icon(Icons.Rounded.Close, contentDescription = "Close", tint = palette.textSecondary)
-                                }
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    TextButton(onClick = { onNewTab(true); showTabSwitcher = false }) { Text("+ Incognito", color = palette.incognitoAccent) }
-                    TextButton(onClick = { onNewTab(false); showTabSwitcher = false }) { Text("+ Tab", color = palette.primary) }
-                }
-            },
-            dismissButton = { TextButton(onClick = { showTabSwitcher = false }) { Text("Close") } }
         )
     }
 
