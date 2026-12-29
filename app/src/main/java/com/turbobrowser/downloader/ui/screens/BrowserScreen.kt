@@ -1177,8 +1177,12 @@ fun BrowserScreen(
                 onShare = { shareCurrentPage() },
                 onOpenSettings = onOpenSettings,
                 onClearIncognitoOrExit = {
-                    if (incognitoCount > 0) onCloseAllIncognito()
-                    else onShowMessage("Ready")
+                    if (isIncognito) {
+                        onCloseAllIncognito()
+                    } else {
+                        if (incognitoCount > 0) onCloseAllIncognito()
+                        onRequestExit()
+                    }
                 }
             )
         }

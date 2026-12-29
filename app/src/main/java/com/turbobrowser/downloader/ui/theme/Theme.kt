@@ -99,6 +99,9 @@ private val TurboLightColorScheme = lightColorScheme(
     surfaceVariant = Color(0xFFF5F6F8),
     onSurfaceVariant = Color(0xFF6B7280),
     outline = Color(0xFFE2E6EC),
+    inverseSurface = Color.White,
+    inverseOnSurface = Color(0xFF1F2329),
+    inversePrimary = Color(0xFF1565C0),
     error = CoralError,
     onError = Color.White
 )
@@ -120,6 +123,9 @@ private val TurboDarkColorScheme = darkColorScheme(
     surfaceVariant = Color(0xFF1A233A),
     onSurfaceVariant = Color(0xFF94A3B8),
     outline = Color(0xFF2C3A5C),
+    inverseSurface = Color.White,
+    inverseOnSurface = Color(0xFF1F2329),
+    inversePrimary = Color(0xFF1565C0),
     error = Color(0xFFF87171),
     onError = Color(0xFF2B0606)
 )

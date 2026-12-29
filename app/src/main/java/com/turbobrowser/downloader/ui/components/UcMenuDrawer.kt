@@ -343,11 +343,25 @@ fun UcMenuDrawer(
                             modifier = Modifier.size(28.dp)
                         )
                     }
-                    IconButton(onClick = { onDismiss(); onClearIncognitoOrExit() }) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { onDismiss(); onClearIncognitoOrExit() }
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
                         Icon(
                             Icons.Rounded.PowerSettingsNew,
-                            contentDescription = "Clear Incognito / Close",
-                            tint = if (isIncognito) Color(0xFFC084FC) else palette.textPrimary
+                            contentDescription = if (isIncognito) "Close Incognito" else "Exit app",
+                            tint = if (isIncognito) Color(0xFFC084FC) else Color(0xFFEF4444),
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Text(
+                            text = if (isIncognito) "Close" else "Exit",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (isIncognito) Color(0xFFC084FC) else Color(0xFFEF4444)
                         )
                     }
                 }

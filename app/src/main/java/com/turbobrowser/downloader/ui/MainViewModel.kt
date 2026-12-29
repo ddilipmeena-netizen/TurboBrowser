@@ -1,6 +1,7 @@
 package com.turbobrowser.downloader.ui
 
 import android.app.Application
+import android.content.Context
 import android.webkit.CookieManager
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -9,7 +10,9 @@ import com.turbobrowser.downloader.browser.GoogleSuggestClient
 import com.turbobrowser.downloader.browser.NewsArticle
 import com.turbobrowser.downloader.browser.NewsFeedClient
 import com.turbobrowser.downloader.browser.NewsLanguage
+import com.turbobrowser.downloader.browser.PersistedTab
 import com.turbobrowser.downloader.browser.RedirectGuard
+import com.turbobrowser.downloader.browser.TabStateCodec
 import com.turbobrowser.downloader.data.model.BookmarkEntity
 import com.turbobrowser.downloader.data.model.DefaultSpeedDial
 import com.turbobrowser.downloader.data.model.DownloadTaskEntity
@@ -103,11 +106,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val historyDao = app.database.historyDao()
     private val searchHistoryDao = app.database.searchHistoryDao()
 
+    private val sessionPrefs = application.getSharedPreferences("turbo_session", Context.MODE_PRIVATE)
     private val sharedHttpClient = HttpClientProvider.createClient()
     private val googleSuggestClient = GoogleSuggestClient(sharedHttpClient)
     private val newsFeedClient = NewsFeedClient(sharedHttpClient)
     private var suggestJob: Job? = null
     private var newsJob: Job? = null
+    private var lastNewsLoadedAtMs = 0L
+    private var lastNewsLanguage: NewsLanguage? = null
     private var startupAdChecked = false
 
     val settings: StateFlow<AppSettings> = settingsRepo.settingsFlow.stateIn(
@@ -164,10 +170,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _selectedTab = MutableStateFlow(MainTab.BROWSER)
     val selectedTab: StateFlow<MainTab> = _selectedTab.asStateFlow()
 
-    private val _browserTabs = MutableStateFlow(listOf(BrowserTab()))
+    private val restoredSession = TabStateCodec.decode(sessionPrefs.getString(KEY_SAVED_TABS, null))
+
+    private val _browserTabs = MutableStateFlow(
+        restoredSession?.tabs?.map { pt ->
+            BrowserTab(
+                id = pt.id,
+                title = pt.title,
+                url = pt.url,
+                isIncognito = false,
+                mainSiteUrl = pt.mainSiteUrl,
+                mainSiteDomain = pt.mainSiteDomain
+            )
+        } ?: listOf(BrowserTab())
+    )
     val browserTabs: StateFlow<List<BrowserTab>> = _browserTabs.asStateFlow()
 
-    private val _activeBrowserTabId = MutableStateFlow(_browserTabs.value.first().id)
+    private val _activeBrowserTabId = MutableStateFlow(
+        restoredSession?.activeTabId ?: _browserTabs.value.first().id
+    )
     val activeBrowserTabId: StateFlow<String> = _activeBrowserTabId.asStateFlow()
 
     private val _pendingNavCommand = MutableSharedFlow<Pair<String, String>>(extraBufferCapacity = 8)
@@ -241,7 +262,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _googleSuggestions.value = emptyList()
     }
 
-    fun loadNews(language: NewsLanguage = settings.value.newsLanguage) {
+    fun loadNews(language: NewsLanguage = settings.value.newsLanguage, force: Boolean = false) {
+        val now = System.currentTimeMillis()
+        if (!force &&
+            _newsArticles.value.isNotEmpty() &&
+            lastNewsLanguage == language &&
+            (now - lastNewsLoadedAtMs) < NEWS_CACHE_TTL_MS
+        ) {
+            return
+        }
         newsJob?.cancel()
         newsJob = viewModelScope.launch {
             _newsLoading.value = true
@@ -252,6 +281,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _newsLoading.value = false
             result.onSuccess { articles ->
                 _newsArticles.value = articles
+                lastNewsLanguage = language
+                lastNewsLoadedAtMs = System.currentTimeMillis()
                 if (articles.isEmpty()) {
                     _newsError.value = "No headlines available right now."
                 }
@@ -259,6 +290,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _newsError.value = "Couldn't load news (${err.message ?: "offline"})"
             }
         }
+    }
+
+    fun persistSessionNow() {
+        val normalTabs = _browserTabs.value.filterNot { it.isIncognito }
+        val tabsToSave = if (normalTabs.isEmpty()) listOf(BrowserTab()) else normalTabs
+        val currentActive = _activeBrowserTabId.value
+        val activeToSave = if (tabsToSave.any { it.id == currentActive }) currentActive else tabsToSave.first().id
+        val encoded = TabStateCodec.encode(
+            activeTabId = activeToSave,
+            tabs = tabsToSave.map {
+                PersistedTab(
+                    id = it.id,
+                    title = it.title,
+                    url = it.url,
+                    mainSiteUrl = it.mainSiteUrl,
+                    mainSiteDomain = it.mainSiteDomain
+                )
+            }
+        )
+        sessionPrefs.edit().putString(KEY_SAVED_TABS, encoded).apply()
     }
 
     fun selectTab(tab: MainTab) {
@@ -280,6 +331,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _browserTabs.update { it + tab }
         _activeBrowserTabId.value = tab.id
         _selectedTab.value = MainTab.BROWSER
+        if (!incognito) persistSessionNow()
         if (url != BrowserTab.HOME_URL) {
             _pendingNavCommand.tryEmit(tab.id to url)
         }
@@ -292,6 +344,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectBrowserTab(id: String) {
         _activeBrowserTabId.value = id
+        persistSessionNow()
     }
 
     fun closeBrowserTab(id: String) {
@@ -300,6 +353,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val replacement = BrowserTab()
             _browserTabs.value = listOf(replacement)
             _activeBrowserTabId.value = replacement.id
+            persistSessionNow()
             return
         }
         val remaining = current.filterNot { it.id == id }
@@ -307,6 +361,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (_activeBrowserTabId.value == id) {
             _activeBrowserTabId.value = remaining.last().id
         }
+        persistSessionNow()
     }
 
     fun closeAllIncognitoTabs() {
@@ -321,6 +376,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _activeBrowserTabId.value = remaining.last().id
             }
         }
+        persistSessionNow()
         _uiMessages.tryEmit("Closed all Incognito tabs")
     }
 
@@ -340,6 +396,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 } else it
             }
         }
+        persistSessionNow()
         _pendingNavCommand.tryEmit(tabId to resolved)
     }
 
@@ -388,6 +445,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         shouldRecord?.let { (hTitle, hUrl, hDomain) ->
+            persistSessionNow()
             viewModelScope.launch {
                 historyDao.recordVisit(title = hTitle, url = hUrl, domain = hDomain)
             }
@@ -455,6 +513,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 } else it
             }
         }
+        persistSessionNow()
     }
 
     fun startBrowserLinkRefresh(item: DownloadWithSegments) {
@@ -805,7 +864,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setNewsLanguage(language: NewsLanguage) = viewModelScope.launch {
         settingsRepo.setNewsLanguage(language)
         _newsArticles.value = emptyList()
-        loadNews(language)
+        loadNews(language, force = true)
         _uiMessages.emit("News language: ${language.label}")
     }
     fun setStartupAdConfig(
@@ -828,6 +887,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     companion object {
+        private const val KEY_SAVED_TABS = "saved_tabs_v1"
+        private const val NEWS_CACHE_TTL_MS = 15 * 60 * 1000L
+
         fun looksLikeDirectUrl(raw: String): Boolean {
             val input = raw.trim()
             if (input.isEmpty() || input.contains(' ')) return false

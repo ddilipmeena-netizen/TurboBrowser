@@ -82,6 +82,8 @@ fun SettingsScreen(
     onNewsLanguageChange: (NewsLanguage) -> Unit,
     onSaveStartupAdConfig: (enabled: Boolean, clientId: String, slotId: String, pageUrl: String) -> Unit,
     onPreviewStartupAd: () -> Unit,
+    isBatteryOptimizationIgnored: Boolean,
+    onRequestBatteryOptimization: () -> Unit,
     onOpenIncognitoTab: () -> Unit
 ) {
     var customDomainInput by remember { mutableStateOf("") }
@@ -204,11 +206,11 @@ fun SettingsScreen(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(Icons.Rounded.Campaign, contentDescription = null, tint = Color(0xFFF59E0B), modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Startup Ad (AdSense)", style = MaterialTheme.typography.titleMedium, color = Color(0xFFF59E0B))
+                            Text("Startup Ad (AdSense — On Hold)", style = MaterialTheme.typography.titleMedium, color = Color(0xFFF59E0B))
                         }
                         SettingsSwitchRow(
                             title = "Show Once on Browser Launch",
-                            subtitle = "Shows your configured ad popup once per app launch with an instant Close button",
+                            subtitle = "Leave off until your AdSense account is verified. Shows an instant Close button when active.",
                             checked = adEnabledDraft,
                             onCheckedChange = { adEnabledDraft = it }
                         )
@@ -428,6 +430,23 @@ fun SettingsScreen(
                             checked = settings.wifiOnly,
                             onCheckedChange = onWifiOnlyChange
                         )
+                        Text(
+                            text = if (isBatteryOptimizationIgnored) {
+                                "Background downloads: Unrestricted (recommended)"
+                            } else {
+                                "Background downloads: Restricted by battery saver (may pause when phone locks)"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (isBatteryOptimizationIgnored) EmeraldDone else Color(0xFFF59E0B)
+                        )
+                        if (!isBatteryOptimizationIgnored) {
+                            OutlinedButton(
+                                onClick = onRequestBatteryOptimization,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Allow Background Downloads (Screen Locked)")
+                            }
+                        }
                     }
                 }
             }

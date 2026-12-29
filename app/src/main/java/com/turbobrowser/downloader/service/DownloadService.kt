@@ -8,8 +8,10 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import com.turbobrowser.downloader.MainActivity
 import com.turbobrowser.downloader.R
@@ -31,10 +33,13 @@ class DownloadService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var monitorJob: Job? = null
     private var eventsJob: Job? = null
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
 
     override fun onCreate() {
         super.onCreate()
         createNotificationChannels(this)
+        acquireLocks()
         startForegroundCompat(buildSummaryNotification("Preparing downloads...", "0 B/s", 0, 0, true))
 
         val coordinator = (application as TurboBrowserApp).coordinator
@@ -62,14 +67,22 @@ class DownloadService : Service() {
         }
 
         monitorJob = serviceScope.launch {
+            var emptyTicks = 0
             while (true) {
                 val items = coordinator.downloadsFlow.first()
                 val active = items.filter { it.task.status.isActive }
                 if (active.isEmpty() && !coordinator.hasActiveDownloads()) {
-                    stopForeground(STOP_FOREGROUND_REMOVE)
-                    stopSelf()
-                    break
+                    emptyTicks++
+                    if (emptyTicks >= 3) {
+                        releaseLocks()
+                        stopForeground(STOP_FOREGROUND_REMOVE)
+                        stopSelf()
+                        break
+                    }
+                    delay(1000L)
+                    continue
                 }
+                emptyTicks = 0
 
                 val totalSpeed = active.sumOf { it.progress?.speedBytesPerSec ?: 0L }
                 val totalConnections = active.sumOf { it.progress?.activeConnections ?: 0 }
@@ -95,19 +108,61 @@ class DownloadService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        acquireLocks()
         val coordinator = (application as TurboBrowserApp).coordinator
         when (intent?.action) {
             ACTION_PAUSE_ALL -> coordinator.pauseAll()
             ACTION_RESUME_ALL -> coordinator.resumeAll()
         }
-        return START_NOT_STICKY
+        return START_STICKY
     }
 
     override fun onDestroy() {
         monitorJob?.cancel()
         eventsJob?.cancel()
         serviceScope.cancel()
+        releaseLocks()
         super.onDestroy()
+    }
+
+    private fun acquireLocks() {
+        runCatching {
+            if (wakeLock == null) {
+                val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+                wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "TurboBrowser::DownloadWakeLock").apply {
+                    setReferenceCounted(false)
+                }
+            }
+            if (wakeLock?.isHeld == false) {
+                wakeLock?.acquire(4 * 60 * 60 * 1000L) // up to 4 hours per session, released when done
+            }
+        }
+        runCatching {
+            if (wifiLock == null) {
+                val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+                val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                } else {
+                    @Suppress("DEPRECATION")
+                    WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                }
+                wifiLock = wm.createWifiLock(mode, "TurboBrowser::DownloadWifiLock").apply {
+                    setReferenceCounted(false)
+                }
+            }
+            if (wifiLock?.isHeld == false) {
+                wifiLock?.acquire()
+            }
+        }
+    }
+
+    private fun releaseLocks() {
+        runCatching {
+            if (wakeLock?.isHeld == true) wakeLock?.release()
+        }
+        runCatching {
+            if (wifiLock?.isHeld == true) wifiLock?.release()
+        }
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -155,6 +210,9 @@ class DownloadService : Service() {
             .setContentIntent(openIntent)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
+            .setCategory(NotificationCompat.CATEGORY_PROGRESS)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setProgress(max, progress, indeterminate)
             .addAction(android.R.drawable.ic_media_pause, "Pause All", pauseIntent)
             .build()

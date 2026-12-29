@@ -3,16 +3,21 @@ package com.turbobrowser.downloader
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Public
@@ -27,6 +32,7 @@ import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -35,6 +41,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.turbobrowser.downloader.data.model.DownloadStatus
@@ -58,6 +68,7 @@ import com.turbobrowser.downloader.ui.theme.TurboBrowserTheme
 class MainActivity : ComponentActivity() {
 
     private val viewModel: MainViewModel by viewModels()
+    private val batteryOptIgnoredState = mutableStateOf(true)
 
     private val notifPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -84,6 +95,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        batteryOptIgnoredState.value = isIgnoringBatteryOptimizations()
         requestNotificationPermissionIfNeeded()
         handleIncomingIntent(intent)
 
@@ -131,7 +143,25 @@ class MainActivity : ComponentActivity() {
 
                 Scaffold(
                     containerColor = palette.background,
-                    snackbarHost = { SnackbarHost(snackbarHostState) },
+                    snackbarHost = {
+                        SnackbarHost(hostState = snackbarHostState) { data ->
+                            Surface(
+                                color = Color.White,
+                                shape = RoundedCornerShape(12.dp),
+                                shadowElevation = 6.dp,
+                                border = BorderStroke(1.dp, Color(0xFFD0D7DE)),
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                            ) {
+                                Text(
+                                    text = data.visuals.message,
+                                    color = Color(0xFF1F2329),
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+                                )
+                            }
+                        }
+                    },
                     bottomBar = {
                         // Show clean NavigationBar only on Downloads/Settings; Browser uses its UC 5-icon bar!
                         if (selectedTab != MainTab.BROWSER) {
@@ -219,7 +249,7 @@ class MainActivity : ComponentActivity() {
                                 onAddressQueryChanged = viewModel::onAddressQueryChanged,
                                 onClearGoogleSuggestions = viewModel::clearGoogleSuggestions,
                                 onNewsLanguageChange = viewModel::setNewsLanguage,
-                                onRefreshNews = { viewModel.loadNews() },
+                                onRefreshNews = { viewModel.loadNews(force = true) },
                                 onNavigate = viewModel::navigateActiveTab,
                                 onNewTab = { incognito -> viewModel.newBrowserTab(incognito = incognito) },
                                 onSelectTab = viewModel::selectBrowserTab,
@@ -250,7 +280,7 @@ class MainActivity : ComponentActivity() {
                                 onCancelRefreshMode = viewModel::cancelRefreshMode,
                                 onJumpToDownloads = { viewModel.selectTab(MainTab.DOWNLOADS) },
                                 onOpenSettings = { viewModel.selectTab(MainTab.SETTINGS) },
-                                onRequestExit = { finish() }
+                                onRequestExit = { exitAppCleanly() }
                             )
 
                             MainTab.DOWNLOADS -> DownloadsScreen(
@@ -291,6 +321,8 @@ class MainActivity : ComponentActivity() {
                                 onNewsLanguageChange = viewModel::setNewsLanguage,
                                 onSaveStartupAdConfig = viewModel::setStartupAdConfig,
                                 onPreviewStartupAd = viewModel::previewStartupAd,
+                                isBatteryOptimizationIgnored = batteryOptIgnoredState.value,
+                                onRequestBatteryOptimization = { requestIgnoreBatteryOptimizations() },
                                 onOpenIncognitoTab = viewModel::openIncognitoTab
                             )
                         }
@@ -378,9 +410,54 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStop() {
+        viewModel.persistSessionNow()
+        super.onStop()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        batteryOptIgnoredState.value = isIgnoringBatteryOptimizations()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         handleIncomingIntent(intent)
+    }
+
+    private fun exitAppCleanly() {
+        viewModel.persistSessionNow()
+        if (viewModel.coordinator.hasActiveDownloads()) {
+            viewModel.showToast("Downloads will continue in the background")
+            moveTaskToBack(true)
+        } else {
+            finishAndRemoveTask()
+        }
+    }
+
+    private fun isIgnoringBatteryOptimizations(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            val pm = getSystemService(POWER_SERVICE) as? PowerManager
+            pm?.isIgnoringBatteryOptimizations(packageName) == true
+        } else {
+            true
+        }
+    }
+
+    private fun requestIgnoreBatteryOptimizations() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
+        val directIntent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+            data = Uri.parse("package:$packageName")
+        }
+        runCatching {
+            startActivity(directIntent)
+        }.onFailure {
+            runCatching {
+                startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+            }.onFailure {
+                viewModel.showToast("Open Battery settings to allow TurboBrowser in background")
+            }
+        }
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
