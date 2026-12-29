@@ -43,13 +43,13 @@ object RedirectGuard {
      * match `1desiremovies.beer` as the same website.
      */
     fun baseDomain(hostOrUrl: String?): String? {
-        val host = if (hostOrUrl.isNullOrBlank()) {
-            null
-        } else if (hostOrUrl.startsWith("http://", true) || hostOrUrl.startsWith("https://", true)) {
-            extractHost(hostOrUrl)
+        val raw = hostOrUrl?.trim().orEmpty()
+        if (raw.isEmpty()) return null
+        val host: String = (if (raw.startsWith("http://", true) || raw.startsWith("https://", true)) {
+            extractHost(raw)
         } else {
-            hostOrUrl.trim().lowercase().trim('.').removePrefix("www.").takeIf { it.isNotBlank() }
-        } ?: return null
+            raw.lowercase().trim('.').removePrefix("www.").takeIf { it.isNotBlank() }
+        }) ?: return null
 
         val parts = host.split('.').filter { it.isNotBlank() }
         if (parts.size <= 2) return parts.joinToString(".")
