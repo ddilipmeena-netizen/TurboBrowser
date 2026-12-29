@@ -1,10 +1,11 @@
 package com.turbobrowser.downloader.browser
 
 import java.net.URI
+import java.net.URLDecoder
 
 /**
  * Protects normal browsing against multi-click cross-site ad/pop-under redirects
- * (common on streaming & download sites that bounce users through 2-3 external domains).
+ * WITHOUT breaking Google Drive, MediaFire, Pixeldrain, GoFile, or other legitimate download buttons.
  */
 object RedirectGuard {
 
@@ -12,6 +13,28 @@ object RedirectGuard {
         "co.in", "co.uk", "org.uk", "ac.uk", "gov.uk",
         "com.au", "net.au", "org.au", "co.jp", "co.kr",
         "com.br", "com.mx", "co.nz", "co.za", "com.sg"
+    )
+
+    private val TRUSTED_DOWNLOAD_DOMAINS = setOf(
+        "google.com",
+        "googleusercontent.com",
+        "googleapis.com",
+        "gstatic.com",
+        "mediafire.com",
+        "mega.nz",
+        "gofile.io",
+        "pixeldrain.com",
+        "dropbox.com",
+        "onedrive.live.com",
+        "github.com",
+        "githubusercontent.com",
+        "archive.org",
+        "sourceforce.net",
+        "sourceforge.net",
+        "krakenfiles.com",
+        "buzzheavier.com",
+        "terabox.com",
+        "1024tera.com"
     )
 
     private val REDIRECT_URL_MARKERS = listOf(
@@ -67,9 +90,30 @@ object RedirectGuard {
         return domainA == domainB
     }
 
+    fun isTrustedDownloadHost(url: String?): Boolean {
+        val base = baseDomain(url) ?: return false
+        return base in TRUSTED_DOWNLOAD_DOMAINS
+    }
+
     fun looksLikeAdRedirectUrl(url: String): Boolean {
         val lower = url.lowercase()
         return REDIRECT_URL_MARKERS.any { lower.contains(it) }
+    }
+
+    /**
+     * Extracts browser_fallback_url from Android `intent://` URLs so downloads/redirects
+     * don't get silently swallowed when an external app isn't installed.
+     */
+    fun parseIntentFallbackUrl(intentUrl: String): String? {
+        if (!intentUrl.startsWith("intent://", ignoreCase = true)) return null
+        val fallback = Regex("S\\.browser_fallback_url=([^;]+)", RegexOption.IGNORE_CASE)
+            .find(intentUrl)
+            ?.groupValues
+            ?.getOrNull(1)
+            ?: return null
+        return runCatching { URLDecoder.decode(fallback, "UTF-8") }
+            .getOrNull()
+            ?.takeIf { it.startsWith("http://", true) || it.startsWith("https://", true) }
     }
 
     data class RedirectDecision(
@@ -78,11 +122,6 @@ object RedirectGuard {
         val targetHost: String? = null
     )
 
-    /**
-     * Evaluates whether a top-level navigation should be blocked to keep the user on their main website.
-     * Deliberately allows normal same-site navigation and legitimate external destinations while
-     * blocking known ad/pop-under domains, custom-blocked domains, and suspicious cross-site redirect traps.
-     */
     fun evaluateNavigation(
         currentUrl: String?,
         targetUrl: String,
@@ -97,6 +136,11 @@ object RedirectGuard {
         }
 
         val targetHost = extractHost(targetUrl) ?: return RedirectDecision(shouldBlock = false)
+
+        // Never block trusted cloud/download hosts like Google Drive or GitHub.
+        if (isTrustedDownloadHost(targetUrl) && !matchesDomainSet(targetHost, customBlockedDomains)) {
+            return RedirectDecision(shouldBlock = false, targetHost = targetHost)
+        }
 
         // 1. Always block explicit ad/pop-under/custom-blocked domains when Ad Block is on.
         if (adBlockEnabled && AdBlocker.shouldBlock(targetUrl, isMainFrame = true, customBlockedDomains = customBlockedDomains)) {
@@ -128,21 +172,28 @@ object RedirectGuard {
         return RedirectDecision(shouldBlock = false, targetHost = targetHost)
     }
 
+    private fun matchesDomainSet(host: String, domainSet: Set<String>): Boolean {
+        if (domainSet.isEmpty()) return false
+        var candidate = host
+        while (true) {
+            if (candidate in domainSet) return true
+            val dot = candidate.indexOf('.')
+            if (dot < 0 || dot >= candidate.length - 1) return false
+            candidate = candidate.substring(dot + 1)
+        }
+    }
+
     /**
      * Lightweight JS guard injected into pages when Redirect Guard is enabled:
-     * - Neutralizes window.open() pop-unders/new-tab ad traps.
-     * - Blocks invisible full-screen click-jack overlay anchors targeting external domains.
-     * - Keeps same-site clicks, buttons, video players, and direct downloads working normally.
+     * - NEVER breaks window.open() on Google Drive / cloud download hosts!
+     * - Allows window.open(url) targeting trusted cloud/download hosts (navigates current tab).
+     * - Blocks popup ad windows & invisible full-screen click-jack overlay anchors.
      */
     val POPUP_AND_REDIRECT_GUARD_JS: String = """
         (function() {
           try {
             if (window.__turboRedirectGuardInstalled) return;
             window.__turboRedirectGuardInstalled = true;
-
-            window.open = function() {
-              return null;
-            };
 
             function getBaseDomain(host) {
               if (!host) return '';
@@ -151,7 +202,37 @@ object RedirectGuard {
               return parts.slice(-2).join('.');
             }
 
+            var trusted = [
+              'google.com', 'googleusercontent.com', 'googleapis.com', 'gstatic.com',
+              'mediafire.com', 'mega.nz', 'gofile.io', 'pixeldrain.com', 'dropbox.com',
+              'onedrive.live.com', 'github.com', 'githubusercontent.com', 'archive.org'
+            ];
+
             var pageDomain = getBaseDomain(location.hostname);
+            // Leave trusted download/cloud sites completely untouched so Drive/MediaFire buttons always work!
+            if (trusted.indexOf(pageDomain) >= 0) {
+              return;
+            }
+
+            var origOpen = window.open;
+            window.open = function(url) {
+              try {
+                if (typeof url === 'string' && url.length > 0) {
+                  var abs = new URL(url, location.href).href;
+                  var h = getBaseDomain(new URL(abs).hostname);
+                  var low = abs.toLowerCase();
+                  var isDownload = low.indexOf('export=download') >= 0 ||
+                    low.indexOf('usercontent.google.com') >= 0 ||
+                    low.indexOf('drive.google.com') >= 0 ||
+                    /\.(zip|rar|7z|apk|mp4|mkv|mp3|pdf|iso)(\?|$)/i.test(low);
+                  if (trusted.indexOf(h) >= 0 || isDownload) {
+                    window.location.href = abs;
+                    return window;
+                  }
+                }
+              } catch (e) {}
+              return null;
+            };
 
             document.addEventListener('click', function(ev) {
               try {
@@ -183,7 +264,7 @@ object RedirectGuard {
                   if (/^https?:\/\//i.test(href)) {
                     var linkHost = new URL(href, location.href).hostname;
                     var linkDomain = getBaseDomain(linkHost);
-                    if (linkDomain && pageDomain && linkDomain !== pageDomain) {
+                    if (linkDomain && pageDomain && linkDomain !== pageDomain && trusted.indexOf(linkDomain) < 0) {
                       var lowHref = href.toLowerCase();
                       var isAdParam = lowHref.indexOf('clickid=') >= 0 ||
                         lowHref.indexOf('zoneid=') >= 0 ||

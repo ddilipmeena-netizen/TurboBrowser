@@ -73,13 +73,6 @@ import com.turbobrowser.downloader.ui.theme.AmberExpired
 import com.turbobrowser.downloader.ui.theme.CoralError
 import com.turbobrowser.downloader.ui.theme.CyanTurbo
 import com.turbobrowser.downloader.ui.theme.EmeraldDone
-import com.turbobrowser.downloader.ui.theme.NavyCard
-import com.turbobrowser.downloader.ui.theme.NavyDeep
-import com.turbobrowser.downloader.ui.theme.NavyElevated
-import com.turbobrowser.downloader.ui.theme.NavySurface
-import com.turbobrowser.downloader.ui.theme.OutlineSubtle
-import com.turbobrowser.downloader.ui.theme.TextPrimary
-import com.turbobrowser.downloader.ui.theme.TextSecondary
 import com.turbobrowser.downloader.util.Formatters
 
 private enum class DownloadFilter(val label: String) {
@@ -122,12 +115,12 @@ fun DownloadsScreen(
     }
 
     Scaffold(
-        containerColor = NavyDeep,
+        containerColor = MaterialTheme.colorScheme.background,
         floatingActionButton = {
             FloatingActionButton(
                 onClick = onAddClick,
                 containerColor = CyanTurbo,
-                contentColor = Color(0xFF001F26)
+                contentColor = Color.White
             ) {
                 Icon(Icons.Rounded.Add, contentDescription = "Add Download URL")
             }
@@ -139,7 +132,7 @@ fun DownloadsScreen(
                 .padding(padding)
         ) {
             // Speed Header Bar
-            Surface(color = NavySurface, modifier = Modifier.fillMaxWidth()) {
+            Surface(color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -159,7 +152,7 @@ fun DownloadsScreen(
                                         "${downloads.size} total • ${expiredItems.size} expired"
                                     },
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = if (activeItems.isNotEmpty()) CyanTurbo else TextSecondary
+                                    color = if (activeItems.isNotEmpty()) CyanTurbo else MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                         }
@@ -205,7 +198,7 @@ fun DownloadsScreen(
                         Icon(
                             imageVector = Icons.Rounded.Download,
                             contentDescription = null,
-                            tint = TextSecondary,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(56.dp)
                         )
                         Spacer(Modifier.height(12.dp))
@@ -266,7 +259,7 @@ private fun DownloadCard(
     }
 
     Card(
-        colors = CardDefaults.cardColors(containerColor = NavyCard),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
         shape = RoundedCornerShape(16.dp),
         modifier = Modifier
             .fillMaxWidth()
@@ -376,7 +369,7 @@ private fun DownloadCard(
                         Formatters.formatBytes(item.downloadedBytes)
                     },
                     style = MaterialTheme.typography.bodySmall,
-                    color = TextSecondary
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -390,7 +383,7 @@ private fun DownloadCard(
                     Icon(
                         imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
                         contentDescription = null,
-                        tint = TextSecondary,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(18.dp)
                     )
                 }
@@ -451,14 +444,14 @@ private fun DownloadCard(
             // Expandable Segment Details & Extra Actions
             AnimatedVisibility(visible = expanded) {
                 Column(modifier = Modifier.padding(top = 10.dp)) {
-                    HorizontalDivider(color = OutlineSubtle)
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline)
                     Spacer(Modifier.height(8.dp))
 
                     if (item.segments.isNotEmpty()) {
                         Text(
                             "Parallel Segments (${item.segments.size})",
                             style = MaterialTheme.typography.labelMedium,
-                            color = TextSecondary
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Spacer(Modifier.height(6.dp))
                         val visibleSegments = item.segments.sortedBy { it.segmentIndex }.take(12)
@@ -469,7 +462,7 @@ private fun DownloadCard(
                                 SegmentStatus.DOWNLOADING -> CyanTurbo
                                 SegmentStatus.EXPIRED -> AmberExpired
                                 SegmentStatus.FAILED -> CoralError
-                                else -> TextSecondary
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
                             }
                             Row(
                                 modifier = Modifier
@@ -480,7 +473,7 @@ private fun DownloadCard(
                                 Text(
                                     "Thread #${seg.segmentIndex + 1} (${Formatters.formatBytes(seg.downloadedBytes)} / ${Formatters.formatBytes(seg.totalBytes)})",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = TextPrimary
+                                    color = MaterialTheme.colorScheme.onSurface
                                 )
                                 Text(
                                     if (seg.status == SegmentStatus.DOWNLOADING && segSpeed > 0L) {
@@ -497,7 +490,7 @@ private fun DownloadCard(
                             Text(
                                 "+ ${item.segments.size - visibleSegments.size} more threads active",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = TextSecondary
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                         Spacer(Modifier.height(8.dp))

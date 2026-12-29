@@ -52,10 +52,6 @@ import com.turbobrowser.downloader.data.preferences.SearchEngine
 import com.turbobrowser.downloader.ui.components.ConnectionCountSelector
 import com.turbobrowser.downloader.ui.theme.CyanTurbo
 import com.turbobrowser.downloader.ui.theme.EmeraldDone
-import com.turbobrowser.downloader.ui.theme.NavyCard
-import com.turbobrowser.downloader.ui.theme.NavyDeep
-import com.turbobrowser.downloader.ui.theme.NavySurface
-import com.turbobrowser.downloader.ui.theme.TextSecondary
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -81,9 +77,9 @@ fun SettingsScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(NavyDeep)
+            .background(MaterialTheme.colorScheme.background)
     ) {
-        Surface(color = NavySurface, modifier = Modifier.fillMaxWidth()) {
+        Surface(color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
                 Text("Turbo Settings", style = MaterialTheme.typography.titleLarge)
                 Text(
@@ -100,7 +96,7 @@ fun SettingsScreen(
         ) {
             item {
                 Card(
-                    colors = CardDefaults.cardColors(containerColor = NavyCard),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
                     shape = RoundedCornerShape(16.dp)
                 ) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -194,7 +190,7 @@ fun SettingsScreen(
 
             item {
                 Card(
-                    colors = CardDefaults.cardColors(containerColor = NavyCard),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
                     shape = RoundedCornerShape(16.dp)
                 ) {
                     Column(modifier = Modifier.padding(16.dp)) {
@@ -241,7 +237,7 @@ fun SettingsScreen(
 
             item {
                 Card(
-                    colors = CardDefaults.cardColors(containerColor = NavyCard),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
                     shape = RoundedCornerShape(16.dp)
                 ) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -264,7 +260,7 @@ fun SettingsScreen(
 
             item {
                 Card(
-                    colors = CardDefaults.cardColors(containerColor = NavyCard),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
                     shape = RoundedCornerShape(16.dp)
                 ) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -310,7 +306,7 @@ private fun SettingsSwitchRow(
     ) {
         Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
             Text(title, style = MaterialTheme.typography.titleMedium)
-            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Switch(
             checked = checked,

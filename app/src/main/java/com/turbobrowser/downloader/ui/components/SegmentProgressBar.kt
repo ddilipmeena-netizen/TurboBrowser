@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -19,8 +20,6 @@ import com.turbobrowser.downloader.ui.theme.AmberExpired
 import com.turbobrowser.downloader.ui.theme.CoralError
 import com.turbobrowser.downloader.ui.theme.CyanTurbo
 import com.turbobrowser.downloader.ui.theme.EmeraldDone
-import com.turbobrowser.downloader.ui.theme.NavyElevated
-import com.turbobrowser.downloader.ui.theme.OutlineSubtle
 
 /**
  * Renders a UC Browser / IDM-style multi-connection segmented progress strip.
@@ -34,6 +33,8 @@ fun SegmentProgressBar(
     taskStatus: DownloadStatus,
     modifier: Modifier = Modifier
 ) {
+    val trackColor = MaterialTheme.colorScheme.secondaryContainer
+    val dividerColor = MaterialTheme.colorScheme.outline
     val barColorFallback = when (taskStatus) {
         DownloadStatus.COMPLETED -> EmeraldDone
         DownloadStatus.EXPIRED -> AmberExpired
@@ -47,7 +48,7 @@ fun SegmentProgressBar(
             .fillMaxWidth()
             .height(10.dp)
             .clip(RoundedCornerShape(5.dp))
-            .background(NavyElevated)
+            .background(trackColor)
     ) {
         val w = size.width
         val h = size.height
@@ -93,7 +94,7 @@ fun SegmentProgressBar(
             // Thin divider between segments so parallel connections are visually distinct.
             if (segStartX > 1f) {
                 drawLine(
-                    color = OutlineSubtle.copy(alpha = 0.9f),
+                    color = dividerColor.copy(alpha = 0.9f),
                     start = Offset(segStartX, 0f),
                     end = Offset(segStartX, h),
                     strokeWidth = 1.5f

@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
@@ -50,10 +51,7 @@ import com.turbobrowser.downloader.ui.screens.BrowserScreen
 import com.turbobrowser.downloader.ui.screens.DownloadsScreen
 import com.turbobrowser.downloader.ui.screens.SettingsScreen
 import com.turbobrowser.downloader.ui.theme.AmberExpired
-import com.turbobrowser.downloader.ui.theme.CyanTurbo
-import com.turbobrowser.downloader.ui.theme.NavyElevated
-import com.turbobrowser.downloader.ui.theme.NavySurface
-import com.turbobrowser.downloader.ui.theme.TextSecondary
+import com.turbobrowser.downloader.ui.theme.LocalTurboPalette
 import com.turbobrowser.downloader.ui.theme.TurboBrowserTheme
 
 class MainActivity : ComponentActivity() {
@@ -70,9 +68,11 @@ class MainActivity : ComponentActivity() {
         handleIncomingIntent(intent)
 
         setContent {
-            TurboBrowserTheme {
+            val settings by viewModel.settings.collectAsStateWithLifecycle()
+
+            TurboBrowserTheme(nightMode = settings.nightMode) {
+                val palette = LocalTurboPalette.current
                 val selectedTab by viewModel.selectedTab.collectAsStateWithLifecycle()
-                val settings by viewModel.settings.collectAsStateWithLifecycle()
                 val downloads by viewModel.downloads.collectAsStateWithLifecycle()
                 val speedDialItems by viewModel.speedDialItems.collectAsStateWithLifecycle()
                 val bookmarks by viewModel.bookmarks.collectAsStateWithLifecycle()
@@ -83,6 +83,7 @@ class MainActivity : ComponentActivity() {
                 val pendingDownload by viewModel.pendingDownload.collectAsStateWithLifecycle()
                 val pendingRefreshDecision by viewModel.pendingRefreshDecision.collectAsStateWithLifecycle()
                 val validatingRefresh by viewModel.validatingRefresh.collectAsStateWithLifecycle()
+                val totalBlockedAds by viewModel.totalBlockedAds.collectAsStateWithLifecycle()
 
                 var showAddDialog by remember { mutableStateOf(false) }
                 var pasteRefreshTarget by remember { mutableStateOf<DownloadWithSegments?>(null) }
@@ -94,67 +95,72 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                // Back from Downloads/Settings returns smoothly to Browser
+                BackHandler(enabled = selectedTab != MainTab.BROWSER) {
+                    viewModel.selectTab(MainTab.BROWSER)
+                }
+
                 val activeCount = downloads.count { it.task.status.isActive }
                 val expiredCount = downloads.count { it.task.status == DownloadStatus.EXPIRED }
 
                 Scaffold(
+                    containerColor = palette.background,
                     snackbarHost = { SnackbarHost(snackbarHostState) },
                     bottomBar = {
-                        NavigationBar(containerColor = NavySurface) {
-                            NavigationBarItem(
-                                selected = selectedTab == MainTab.BROWSER,
-                                onClick = { viewModel.selectTab(MainTab.BROWSER) },
-                                icon = { Icon(Icons.Rounded.Public, contentDescription = "Browser") },
-                                label = { Text("Browser") },
-                                colors = NavigationBarItemDefaults.colors(
-                                    selectedIconColor = CyanTurbo,
-                                    selectedTextColor = CyanTurbo,
-                                    unselectedIconColor = TextSecondary,
-                                    unselectedTextColor = TextSecondary,
-                                    indicatorColor = NavyElevated
+                        // Show clean NavigationBar only on Downloads/Settings; Browser uses its UC 5-icon bar!
+                        if (selectedTab != MainTab.BROWSER) {
+                            NavigationBar(containerColor = palette.surface) {
+                                NavigationBarItem(
+                                    selected = false,
+                                    onClick = { viewModel.selectTab(MainTab.BROWSER) },
+                                    icon = { Icon(Icons.Rounded.Public, contentDescription = "Browser") },
+                                    label = { Text("Browser") },
+                                    colors = NavigationBarItemDefaults.colors(
+                                        selectedIconColor = palette.primary,
+                                        selectedTextColor = palette.primary,
+                                        unselectedIconColor = palette.textSecondary,
+                                        unselectedTextColor = palette.textSecondary,
+                                        indicatorColor = palette.elevated
+                                    )
                                 )
-                            )
-                            NavigationBarItem(
-                                selected = selectedTab == MainTab.DOWNLOADS,
-                                onClick = { viewModel.selectTab(MainTab.DOWNLOADS) },
-                                icon = {
-                                    BadgedBox(
-                                        badge = {
-                                            when {
-                                                expiredCount > 0 -> Badge(containerColor = AmberExpired) {
-                                                    Text("$expiredCount")
-                                                }
-                                                activeCount > 0 -> Badge(containerColor = CyanTurbo) {
-                                                    Text("$activeCount")
+                                NavigationBarItem(
+                                    selected = selectedTab == MainTab.DOWNLOADS,
+                                    onClick = { viewModel.selectTab(MainTab.DOWNLOADS) },
+                                    icon = {
+                                        BadgedBox(
+                                            badge = {
+                                                when {
+                                                    expiredCount > 0 -> Badge(containerColor = AmberExpired) { Text("$expiredCount") }
+                                                    activeCount > 0 -> Badge(containerColor = palette.primary) { Text("$activeCount") }
                                                 }
                                             }
+                                        ) {
+                                            Icon(Icons.Rounded.Download, contentDescription = "Downloads")
                                         }
-                                    ) {
-                                        Icon(Icons.Rounded.Download, contentDescription = "Downloads")
-                                    }
-                                },
-                                label = { Text("Downloads") },
-                                colors = NavigationBarItemDefaults.colors(
-                                    selectedIconColor = CyanTurbo,
-                                    selectedTextColor = CyanTurbo,
-                                    unselectedIconColor = TextSecondary,
-                                    unselectedTextColor = TextSecondary,
-                                    indicatorColor = NavyElevated
+                                    },
+                                    label = { Text("Downloads") },
+                                    colors = NavigationBarItemDefaults.colors(
+                                        selectedIconColor = palette.primary,
+                                        selectedTextColor = palette.primary,
+                                        unselectedIconColor = palette.textSecondary,
+                                        unselectedTextColor = palette.textSecondary,
+                                        indicatorColor = palette.elevated
+                                    )
                                 )
-                            )
-                            NavigationBarItem(
-                                selected = selectedTab == MainTab.SETTINGS,
-                                onClick = { viewModel.selectTab(MainTab.SETTINGS) },
-                                icon = { Icon(Icons.Rounded.Settings, contentDescription = "Settings") },
-                                label = { Text("Settings") },
-                                colors = NavigationBarItemDefaults.colors(
-                                    selectedIconColor = CyanTurbo,
-                                    selectedTextColor = CyanTurbo,
-                                    unselectedIconColor = TextSecondary,
-                                    unselectedTextColor = TextSecondary,
-                                    indicatorColor = NavyElevated
+                                NavigationBarItem(
+                                    selected = selectedTab == MainTab.SETTINGS,
+                                    onClick = { viewModel.selectTab(MainTab.SETTINGS) },
+                                    icon = { Icon(Icons.Rounded.Settings, contentDescription = "Settings") },
+                                    label = { Text("Settings") },
+                                    colors = NavigationBarItemDefaults.colors(
+                                        selectedIconColor = palette.primary,
+                                        selectedTextColor = palette.primary,
+                                        unselectedIconColor = palette.textSecondary,
+                                        unselectedTextColor = palette.textSecondary,
+                                        indicatorColor = palette.elevated
+                                    )
                                 )
-                            )
+                            }
                         }
                     }
                 ) { innerPadding ->
@@ -169,8 +175,10 @@ class MainActivity : ComponentActivity() {
                                 downloads = downloads,
                                 refreshMode = refreshMode,
                                 desktopUserAgent = settings.desktopUserAgent,
+                                nightMode = settings.nightMode,
                                 adBlockEnabled = settings.adBlockEnabled,
                                 redirectGuardEnabled = settings.redirectGuardEnabled,
+                                totalBlockedAds = totalBlockedAds,
                                 customBlockedDomains = settings.customBlockedDomains,
                                 defaultConnections = settings.defaultConnections,
                                 pendingNavCommand = viewModel.pendingNavCommand,
@@ -181,7 +189,9 @@ class MainActivity : ComponentActivity() {
                                 onCloseAllIncognito = viewModel::closeAllIncognitoTabs,
                                 onGoHome = viewModel::goHome,
                                 onToggleDesktopUa = { viewModel.setDesktopUserAgent(!settings.desktopUserAgent) },
+                                onToggleNightMode = { viewModel.setNightMode(!settings.nightMode) },
                                 onToggleAdBlock = { viewModel.setAdBlockEnabled(!settings.adBlockEnabled) },
+                                onToggleRedirectGuard = { viewModel.setRedirectGuardEnabled(!settings.redirectGuardEnabled) },
                                 onBlockDomain = viewModel::addCustomBlockedDomain,
                                 onPinCurrentSiteAsMain = viewModel::pinCurrentSiteAsMain,
                                 onShowMessage = viewModel::showToast,
@@ -198,7 +208,8 @@ class MainActivity : ComponentActivity() {
                                 onBlockedAd = viewModel::incrementBlockedAds,
                                 onDownloadIntercepted = viewModel::onBrowserDownloadIntercepted,
                                 onCancelRefreshMode = viewModel::cancelRefreshMode,
-                                onJumpToDownloads = { viewModel.selectTab(MainTab.DOWNLOADS) }
+                                onJumpToDownloads = { viewModel.selectTab(MainTab.DOWNLOADS) },
+                                onOpenSettings = { viewModel.selectTab(MainTab.SETTINGS) }
                             )
 
                             MainTab.DOWNLOADS -> DownloadsScreen(

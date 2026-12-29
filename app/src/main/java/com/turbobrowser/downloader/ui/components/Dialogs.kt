@@ -50,8 +50,6 @@ import com.turbobrowser.downloader.ui.theme.AmberExpired
 import com.turbobrowser.downloader.ui.theme.CoralError
 import com.turbobrowser.downloader.ui.theme.CyanTurbo
 import com.turbobrowser.downloader.ui.theme.EmeraldDone
-import com.turbobrowser.downloader.ui.theme.NavyCard
-import com.turbobrowser.downloader.ui.theme.TextSecondary
 import com.turbobrowser.downloader.util.Formatters
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -125,7 +123,7 @@ fun ConfirmDownloadDialog(
     var pageUrl by remember(pending.pageUrl) { mutableStateOf(pending.pageUrl.orEmpty()) }
 
     AlertDialog(
-        containerColor = NavyCard,
+        containerColor = MaterialTheme.colorScheme.surfaceVariant,
         onDismissRequest = onDismiss,
         title = {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -168,7 +166,7 @@ fun ConfirmDownloadDialog(
                 Text(
                     text = "If this link expires later, tap 'Refresh in Browser' to grab a fresh URL and resume without losing progress.",
                     style = MaterialTheme.typography.bodySmall,
-                    color = TextSecondary
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         },
@@ -207,7 +205,7 @@ fun AddDownloadDialog(
     var showAdvanced by remember { mutableStateOf(false) }
 
     AlertDialog(
-        containerColor = NavyCard,
+        containerColor = MaterialTheme.colorScheme.surfaceVariant,
         onDismissRequest = onDismiss,
         title = { Text("New Multi-Connection Download") },
         text = {
@@ -301,7 +299,7 @@ fun PasteRefreshLinkDialog(
     var showHeaders by remember { mutableStateOf(false) }
 
     AlertDialog(
-        containerColor = NavyCard,
+        containerColor = MaterialTheme.colorScheme.surfaceVariant,
         onDismissRequest = onDismiss,
         title = {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -357,7 +355,7 @@ fun PasteRefreshLinkDialog(
                 Text(
                     "TurboBrowser will verify the file size and ETag before resuming so your downloaded bytes are never corrupted.",
                     style = MaterialTheme.typography.bodySmall,
-                    color = TextSecondary
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         },
@@ -392,7 +390,7 @@ fun ConfirmRefreshMatchDialog(
     when (validation) {
         is RefreshValidationResult.Compatible -> {
             AlertDialog(
-                containerColor = NavyCard,
+                containerColor = MaterialTheme.colorScheme.surfaceVariant,
                 onDismissRequest = onDismiss,
                 title = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -408,7 +406,7 @@ fun ConfirmRefreshMatchDialog(
                         Text(
                             "File: ${decision.task.fileName}",
                             style = MaterialTheme.typography.bodySmall,
-                            color = TextSecondary
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Text(
                             "Resuming from ${Formatters.formatBytes(decision.task.downloadedBytes)} / ${Formatters.formatBytes(decision.task.totalBytes)} using ${decision.task.maxConnections} connections.",
@@ -431,7 +429,7 @@ fun ConfirmRefreshMatchDialog(
         }
         is RefreshValidationResult.Mismatch -> {
             AlertDialog(
-                containerColor = NavyCard,
+                containerColor = MaterialTheme.colorScheme.surfaceVariant,
                 onDismissRequest = onDismiss,
                 title = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -447,7 +445,7 @@ fun ConfirmRefreshMatchDialog(
                         Text(
                             "Resuming with a different file would corrupt it. You can cancel and try another link, or restart from 0% with this new file.",
                             style = MaterialTheme.typography.bodySmall,
-                            color = TextSecondary
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 },
@@ -466,7 +464,7 @@ fun ConfirmRefreshMatchDialog(
         }
         is RefreshValidationResult.NoRangeSupport -> {
             AlertDialog(
-                containerColor = NavyCard,
+                containerColor = MaterialTheme.colorScheme.surfaceVariant,
                 onDismissRequest = onDismiss,
                 title = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -486,7 +484,7 @@ fun ConfirmRefreshMatchDialog(
         }
         is RefreshValidationResult.StillExpired -> {
             AlertDialog(
-                containerColor = NavyCard,
+                containerColor = MaterialTheme.colorScheme.surfaceVariant,
                 onDismissRequest = onDismiss,
                 title = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -503,7 +501,7 @@ fun ConfirmRefreshMatchDialog(
         }
         is RefreshValidationResult.NetworkError -> {
             AlertDialog(
-                containerColor = NavyCard,
+                containerColor = MaterialTheme.colorScheme.surfaceVariant,
                 onDismissRequest = onDismiss,
                 title = {
                     Row(verticalAlignment = Alignment.CenterVertically) {

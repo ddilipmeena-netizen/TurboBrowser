@@ -330,7 +330,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiMessages.emit(if (enabled) "Redirect Guard enabled" else "Redirect Guard disabled")
     }
 
+    private val _totalBlockedAds = MutableStateFlow(0)
+    val totalBlockedAds: StateFlow<Int> = _totalBlockedAds.asStateFlow()
+
     fun incrementBlockedAds(tabId: String) {
+        _totalBlockedAds.update { it + 1 }
         _browserTabs.update { list ->
             list.map { tab ->
                 if (tab.id == tabId) tab.copy(blockedAdsCount = tab.blockedAdsCount + 1) else tab
@@ -388,7 +392,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         contentLength: Long,
         pageUrl: String?
     ) {
-        val cookies = runCatching { CookieManager.getInstance().getCookie(url) }.getOrNull()
+        val cm = runCatching { CookieManager.getInstance() }.getOrNull()
+        runCatching { cm?.flush() }
+        val resolvedUrl = if (com.turbobrowser.downloader.engine.GoogleDriveResolver.isGoogleDriveUrl(url)) {
+            com.turbobrowser.downloader.engine.GoogleDriveResolver.toDirectDownloadUrl(url)
+        } else {
+            url
+        }
+        val cookieParts = linkedSetOf<String>()
+        listOfNotNull(
+            url,
+            resolvedUrl,
+            pageUrl,
+            if (com.turbobrowser.downloader.engine.GoogleDriveResolver.isGoogleDriveUrl(url)) "https://drive.google.com" else null,
+            if (com.turbobrowser.downloader.engine.GoogleDriveResolver.isGoogleDriveUrl(url)) "https://drive.usercontent.google.com" else null
+        ).forEach { cookieTarget ->
+            runCatching { cm?.getCookie(cookieTarget) }
+                ?.getOrNull()
+                ?.split(';')
+                ?.map { it.trim() }
+                ?.filter { it.isNotEmpty() }
+                ?.let { cookieParts.addAll(it) }
+        }
+        val cookies = cookieParts.joinToString("; ").takeIf { it.isNotBlank() }
+
         val refresh = _refreshMode.value
         if (refresh != null) {
             // In UC Browser Link Refresh Mode: validate and bind this fresh link to the expired download!
@@ -396,7 +423,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (targetTask != null) {
                 validateAndHandleRefresh(
                     task = targetTask,
-                    newUrl = url,
+                    newUrl = resolvedUrl,
                     referer = pageUrl ?: refresh.pageUrl,
                     cookies = cookies,
                     userAgent = userAgent,
@@ -406,9 +433,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        val fileName = UrlProber.guessFileName(url, contentDisposition, mimeType)
+        val fileName = UrlProber.guessFileName(resolvedUrl, contentDisposition, mimeType)
         _pendingDownload.value = PendingDownloadConfirmation(
-            url = url,
+            url = resolvedUrl,
             suggestedFileName = fileName,
             pageUrl = pageUrl?.takeIf { it != BrowserTab.HOME_URL },
             mimeType = mimeType,
@@ -646,6 +673,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setAdBlockEnabled(enabled: Boolean) = viewModelScope.launch {
         settingsRepo.setAdBlockEnabled(enabled)
         _uiMessages.emit(if (enabled) "Ad Block enabled" else "Ad Block disabled")
+    }
+    fun setNightMode(enabled: Boolean) = viewModelScope.launch {
+        settingsRepo.setNightMode(enabled)
     }
     fun addCustomBlockedDomain(domain: String) = viewModelScope.launch {
         settingsRepo.addCustomBlockedDomain(domain)

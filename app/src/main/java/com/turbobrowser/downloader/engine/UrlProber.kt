@@ -26,6 +26,29 @@ class UrlProber(private val client: OkHttpClient) {
         cookies: String? = null,
         expectedMimeType: String? = null
     ): ProbeResult {
+        val resolvedInputUrl = if (GoogleDriveResolver.isGoogleDriveUrl(url)) {
+            GoogleDriveResolver.toDirectDownloadUrl(url)
+        } else {
+            url
+        }
+        return probeInternal(
+            url = resolvedInputUrl,
+            userAgent = userAgent,
+            referer = referer,
+            cookies = cookies,
+            expectedMimeType = expectedMimeType,
+            allowDriveRetry = true
+        )
+    }
+
+    private fun probeInternal(
+        url: String,
+        userAgent: String?,
+        referer: String?,
+        cookies: String?,
+        expectedMimeType: String?,
+        allowDriveRetry: Boolean
+    ): ProbeResult {
         // First try HEAD to avoid unnecessary body transfer.
         val headRequest = buildRequest(url, userAgent, referer, cookies) {
             head()
@@ -77,20 +100,50 @@ class UrlProber(private val client: OkHttpClient) {
             }
         }.getOrNull()
 
-        // If HEAD succeeded AND gave us both size and range confirmation, return right away.
-        if (headResult != null && headResult.totalBytes > 0L && headResult.supportsRanges) {
+        // If HEAD succeeded AND gave us both size and range confirmation (and not a Google Drive HTML page), return right away.
+        val headIsHtml = headResult?.mimeType?.contains("text/html", ignoreCase = true) == true
+        if (headResult != null && headResult.totalBytes > 0L && headResult.supportsRanges && !headIsHtml) {
             return headResult
         }
 
         // Fallback: GET with Range: bytes=0-0 (many CDNs omit Accept-Ranges on HEAD or reject HEAD).
         val rangeRequest = buildRequest(url, userAgent, referer, cookies) {
-            header("Range", "bytes=0-0")
+            if (!GoogleDriveResolver.isGoogleDriveUrl(url) || !headIsHtml) {
+                header("Range", "bytes=0-0")
+            }
             get()
         }
         return client.newCall(rangeRequest).execute().use { response ->
             val code = response.code
             val contentType = response.header("Content-Type")
             val finalUrl = response.request.url.toString()
+
+            // Handle Google Drive large-file HTML virus-scan warning page automatically.
+            if (allowDriveRetry &&
+                GoogleDriveResolver.isGoogleDriveUrl(finalUrl) &&
+                contentType?.contains("text/html", ignoreCase = true) == true &&
+                code in 200..299
+            ) {
+                val html = runCatching { response.body?.string().orEmpty() }.getOrDefault("")
+                val confirmedUrl = GoogleDriveResolver.parseConfirmationUrl(html, finalUrl)
+                if (!confirmedUrl.isNullOrBlank() && confirmedUrl != finalUrl) {
+                    val setCookies = response.headers("Set-Cookie")
+                        .map { it.substringBefore(';') }
+                        .filter { it.isNotBlank() }
+                    val mergedCookies = listOfNotNull(cookies?.takeIf { it.isNotBlank() }, setCookies.joinToString("; ").takeIf { it.isNotBlank() })
+                        .joinToString("; ")
+                        .takeIf { it.isNotBlank() }
+                    return@use probeInternal(
+                        url = confirmedUrl,
+                        userAgent = userAgent,
+                        referer = finalUrl,
+                        cookies = mergedCookies,
+                        expectedMimeType = expectedMimeType,
+                        allowDriveRetry = false
+                    )
+                }
+            }
+
             val fileName = guessFileName(finalUrl, response.header("Content-Disposition"), contentType)
             val eTag = response.header("ETag") ?: headResult?.eTag
             val lastModified = response.header("Last-Modified") ?: headResult?.lastModified

@@ -53,10 +53,6 @@ import com.turbobrowser.downloader.ui.theme.AmberExpired
 import com.turbobrowser.downloader.ui.theme.CoralError
 import com.turbobrowser.downloader.ui.theme.CyanTurbo
 import com.turbobrowser.downloader.ui.theme.EmeraldDone
-import com.turbobrowser.downloader.ui.theme.NavyCard
-import com.turbobrowser.downloader.ui.theme.NavyElevated
-import com.turbobrowser.downloader.ui.theme.TextPrimary
-import com.turbobrowser.downloader.ui.theme.TextSecondary
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -107,7 +103,7 @@ fun HistoryDialog(
     }
 
     AlertDialog(
-        containerColor = NavyCard,
+        containerColor = MaterialTheme.colorScheme.surfaceVariant,
         onDismissRequest = onDismiss,
         title = {
             Row(
@@ -158,7 +154,7 @@ fun HistoryDialog(
                             Text(
                                 "No pages visited in this tab yet.",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = TextSecondary,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(vertical = 20.dp)
                             )
                         } else {
@@ -178,7 +174,7 @@ fun HistoryDialog(
                                     val rowBg = when {
                                         entry.isCurrent -> CyanTurbo.copy(alpha = 0.16f)
                                         entry.isMainSite -> EmeraldDone.copy(alpha = 0.12f)
-                                        else -> NavyElevated
+                                        else -> MaterialTheme.colorScheme.secondaryContainer
                                     }
                                     Surface(
                                         color = rowBg,
@@ -224,7 +220,7 @@ fun HistoryDialog(
                                                     Text(
                                                         entry.title.ifBlank { entry.domain ?: entry.url },
                                                         style = MaterialTheme.typography.labelMedium,
-                                                        color = TextPrimary,
+                                                        color = MaterialTheme.colorScheme.onSurface,
                                                         maxLines = 1,
                                                         overflow = TextOverflow.Ellipsis,
                                                         modifier = Modifier.weight(1f, fill = false)
@@ -250,7 +246,7 @@ fun HistoryDialog(
                                                 Text(
                                                     entry.url,
                                                     style = MaterialTheme.typography.bodySmall,
-                                                    color = TextSecondary,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis
                                                 )
@@ -293,7 +289,7 @@ fun HistoryDialog(
                                 if (allHistory.isEmpty()) "No saved history yet. (Incognito visits are never recorded.)"
                                 else "No matching history entries.",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = TextSecondary,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(vertical = 16.dp)
                             )
                         } else {
@@ -303,7 +299,7 @@ fun HistoryDialog(
                             ) {
                                 items(filteredHistory, key = { it.id }) { item ->
                                     Surface(
-                                        color = NavyElevated,
+                                        color = MaterialTheme.colorScheme.secondaryContainer,
                                         shape = RoundedCornerShape(10.dp),
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -320,7 +316,7 @@ fun HistoryDialog(
                                                 Text(
                                                     item.title.ifBlank { item.domain },
                                                     style = MaterialTheme.typography.labelMedium,
-                                                    color = TextPrimary,
+                                                    color = MaterialTheme.colorScheme.onSurface,
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis
                                                 )
@@ -339,7 +335,7 @@ fun HistoryDialog(
                                                 Icon(
                                                     Icons.Rounded.DeleteOutline,
                                                     contentDescription = "Delete",
-                                                    tint = TextSecondary,
+                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                                     modifier = Modifier.size(16.dp)
                                                 )
                                             }

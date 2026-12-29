@@ -30,7 +30,8 @@ data class AppSettings(
     val autoResumeOnExactRefresh: Boolean = true,
     val adBlockEnabled: Boolean = true,
     val customBlockedDomains: Set<String> = emptySet(),
-    val redirectGuardEnabled: Boolean = true
+    val redirectGuardEnabled: Boolean = true,
+    val nightMode: Boolean = false
 )
 
 class SettingsRepository(private val context: Context) {
@@ -47,6 +48,7 @@ class SettingsRepository(private val context: Context) {
         val AD_BLOCK_ENABLED = booleanPreferencesKey("ad_block_enabled")
         val CUSTOM_BLOCKED_DOMAINS = stringSetPreferencesKey("custom_blocked_domains")
         val REDIRECT_GUARD_ENABLED = booleanPreferencesKey("redirect_guard_enabled")
+        val NIGHT_MODE = booleanPreferencesKey("night_mode")
     }
 
     val settingsFlow: Flow<AppSettings> = context.dataStore.data.map { prefs ->
@@ -63,7 +65,8 @@ class SettingsRepository(private val context: Context) {
             autoResumeOnExactRefresh = prefs[Keys.AUTO_RESUME_REFRESH] ?: true,
             adBlockEnabled = prefs[Keys.AD_BLOCK_ENABLED] ?: true,
             customBlockedDomains = prefs[Keys.CUSTOM_BLOCKED_DOMAINS] ?: emptySet(),
-            redirectGuardEnabled = prefs[Keys.REDIRECT_GUARD_ENABLED] ?: true
+            redirectGuardEnabled = prefs[Keys.REDIRECT_GUARD_ENABLED] ?: true,
+            nightMode = prefs[Keys.NIGHT_MODE] ?: false
         )
     }
 
@@ -107,6 +110,10 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setRedirectGuardEnabled(enabled: Boolean) {
         context.dataStore.edit { it[Keys.REDIRECT_GUARD_ENABLED] = enabled }
+    }
+
+    suspend fun setNightMode(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.NIGHT_MODE] = enabled }
     }
 
     suspend fun addCustomBlockedDomain(domain: String) {

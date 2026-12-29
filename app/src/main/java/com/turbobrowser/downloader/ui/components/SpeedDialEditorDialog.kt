@@ -40,8 +40,6 @@ import androidx.compose.ui.unit.dp
 import com.turbobrowser.downloader.data.model.DefaultSpeedDial
 import com.turbobrowser.downloader.data.model.SpeedDialEntity
 import com.turbobrowser.downloader.ui.theme.CyanTurbo
-import com.turbobrowser.downloader.ui.theme.NavyCard
-import com.turbobrowser.downloader.ui.theme.TextSecondary
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -58,7 +56,7 @@ fun SpeedDialEditorDialog(
     }
 
     AlertDialog(
-        containerColor = NavyCard,
+        containerColor = MaterialTheme.colorScheme.surfaceVariant,
         onDismissRequest = onDismiss,
         title = {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -85,7 +83,7 @@ fun SpeedDialEditorDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                Text("Icon color", style = MaterialTheme.typography.labelMedium, color = TextSecondary)
+                Text("Icon color", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)

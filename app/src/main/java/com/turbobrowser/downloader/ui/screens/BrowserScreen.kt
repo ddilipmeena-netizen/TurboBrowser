@@ -1,9 +1,12 @@
 package com.turbobrowser.downloader.ui.screens
 
 import android.annotation.SuppressLint
+import android.content.Intent
 import android.graphics.Bitmap
 import android.os.Handler
 import android.os.Looper
+import android.os.Message
+import android.speech.RecognizerIntent
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
@@ -13,6 +16,8 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -44,32 +49,38 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.Block
-import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Bookmark
-import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DesktopWindows
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Link
-import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Menu
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Smartphone
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -85,11 +96,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -101,30 +116,20 @@ import com.turbobrowser.downloader.data.model.DownloadStatus
 import com.turbobrowser.downloader.data.model.DownloadWithSegments
 import com.turbobrowser.downloader.data.model.HistoryEntity
 import com.turbobrowser.downloader.data.model.SpeedDialEntity
+import com.turbobrowser.downloader.engine.GoogleDriveResolver
 import com.turbobrowser.downloader.engine.HttpClientProvider
 import com.turbobrowser.downloader.ui.BrowserTab
 import com.turbobrowser.downloader.ui.RefreshModeState
 import com.turbobrowser.downloader.ui.components.HistoryDialog
 import com.turbobrowser.downloader.ui.components.SpeedDialEditorDialog
 import com.turbobrowser.downloader.ui.components.TabHistoryEntry
+import com.turbobrowser.downloader.ui.components.UcMenuDrawer
 import com.turbobrowser.downloader.ui.theme.AmberExpired
 import com.turbobrowser.downloader.ui.theme.CoralError
-import com.turbobrowser.downloader.ui.theme.CyanTurbo
 import com.turbobrowser.downloader.ui.theme.EmeraldDone
-import com.turbobrowser.downloader.ui.theme.NavyCard
-import com.turbobrowser.downloader.ui.theme.NavyDeep
-import com.turbobrowser.downloader.ui.theme.NavyElevated
-import com.turbobrowser.downloader.ui.theme.NavySurface
-import com.turbobrowser.downloader.ui.theme.OutlineSubtle
-import com.turbobrowser.downloader.ui.theme.TextPrimary
-import com.turbobrowser.downloader.ui.theme.TextSecondary
+import com.turbobrowser.downloader.ui.theme.LocalTurboPalette
 import kotlinx.coroutines.flow.SharedFlow
 import java.io.ByteArrayInputStream
-
-private val IncognitoBg = Color(0xFF140D24)
-private val IncognitoSurface = Color(0xFF1E1336)
-private val IncognitoCard = Color(0xFF271A45)
-private val IncognitoAccent = Color(0xFFC084FC)
 
 private val DOWNLOADABLE_EXTENSIONS = setOf(
     "zip", "rar", "7z", "tar", "gz", "bz2", "xz",
@@ -137,8 +142,18 @@ private val DOWNLOADABLE_EXTENSIONS = setOf(
 private fun looksLikeDirectDownload(url: String): Boolean {
     val clean = url.substringBefore('?').substringBefore('#').lowercase()
     val ext = clean.substringAfterLast('.', "")
-    return ext.isNotEmpty() && ext in DOWNLOADABLE_EXTENSIONS
+    if (ext.isNotEmpty() && ext in DOWNLOADABLE_EXTENSIONS) return true
+    val lower = url.lowercase()
+    return lower.contains("drive.usercontent.google.com/download") ||
+        (lower.contains("drive.google.com/uc") && lower.contains("export=download"))
 }
+
+private data class GridTile(
+    val speedDial: SpeedDialEntity? = null,
+    val specialKind: SpecialTileKind? = null
+)
+
+private enum class SpecialTileKind { DOWNLOAD, ALL_SITES }
 
 @OptIn(ExperimentalFoundationApi::class)
 @SuppressLint("SetJavaScriptEnabled")
@@ -152,8 +167,10 @@ fun BrowserScreen(
     downloads: List<DownloadWithSegments>,
     refreshMode: RefreshModeState?,
     desktopUserAgent: Boolean,
+    nightMode: Boolean,
     adBlockEnabled: Boolean,
     redirectGuardEnabled: Boolean,
+    totalBlockedAds: Int,
     customBlockedDomains: Set<String>,
     defaultConnections: Int,
     pendingNavCommand: SharedFlow<Pair<String, String>>,
@@ -164,7 +181,9 @@ fun BrowserScreen(
     onCloseAllIncognito: () -> Unit,
     onGoHome: () -> Unit,
     onToggleDesktopUa: () -> Unit,
+    onToggleNightMode: () -> Unit,
     onToggleAdBlock: () -> Unit,
+    onToggleRedirectGuard: () -> Unit,
     onBlockDomain: (String) -> Unit,
     onPinCurrentSiteAsMain: (String) -> Unit,
     onShowMessage: (String) -> Unit,
@@ -181,9 +200,11 @@ fun BrowserScreen(
     onBlockedAd: (tabId: String) -> Unit,
     onDownloadIntercepted: (url: String, ua: String?, disposition: String?, mimeType: String?, length: Long, pageUrl: String?) -> Unit,
     onCancelRefreshMode: () -> Unit,
-    onJumpToDownloads: () -> Unit
+    onJumpToDownloads: () -> Unit,
+    onOpenSettings: () -> Unit
 ) {
     val context = LocalContext.current
+    val palette = LocalTurboPalette.current
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
     val activeTab = tabs.firstOrNull { it.id == activeTabId } ?: tabs.first()
     val isHome = activeTab.url == BrowserTab.HOME_URL
@@ -193,27 +214,54 @@ fun BrowserScreen(
         mutableStateOf(if (isHome) "" else activeTab.url)
     }
     var showTabSwitcher by remember { mutableStateOf(false) }
+    var showMenuDrawer by remember { mutableStateOf(false) }
+    var showBookmarksDialog by remember { mutableStateOf(false) }
+    var showToolsDialog by remember { mutableStateOf(false) }
     var showHistoryDialog by remember { mutableStateOf(false) }
     var historyInitialThisTab by remember { mutableStateOf(false) }
     var editingSpeedDial by remember { mutableStateOf<SpeedDialEntity?>(null) }
     var showAddSpeedDial by remember { mutableStateOf(false) }
-    var speedDialEditMode by remember { mutableStateOf(false) }
+    var showManageCardsDialog by remember { mutableStateOf(false) }
 
-    // Keep latest Ad Block / Redirect Guard config readable from background WebView threads.
     val adBlockState by rememberUpdatedState(adBlockEnabled)
     val redirectGuardState by rememberUpdatedState(redirectGuardEnabled)
     val customDomainsState by rememberUpdatedState(customBlockedDomains)
 
     val webViews = remember { mutableStateMapOf<String, WebView>() }
     val webViewIncognitoFlags = remember { mutableStateMapOf<String, Boolean>() }
+
     val expiredDownloads = remember(downloads) { downloads.filter { it.task.status == DownloadStatus.EXPIRED } }
+    val activeDownloadsCount = remember(downloads) { downloads.count { it.task.status.isActive } }
+    val totalDownloadedBytes = remember(downloads) { downloads.sumOf { it.downloadedBytes.coerceAtLeast(0L) } }
     val isBookmarked = remember(bookmarks, activeTab.url) { bookmarks.any { it.url == activeTab.url } }
     val incognitoCount = remember(tabs) { tabs.count { it.isIncognito } }
 
-    val screenBg = if (isIncognito) IncognitoBg else NavyDeep
-    val toolbarSurface = if (isIncognito) IncognitoSurface else NavySurface
-    val cardBg = if (isIncognito) IncognitoCard else NavyCard
-    val accent = if (isIncognito) IncognitoAccent else CyanTurbo
+    val screenBg = if (isIncognito) palette.incognitoBg else palette.background
+    val barSurface = if (isIncognito) palette.incognitoSurface else palette.surface
+    val cardBg = if (isIncognito) palette.incognitoCard else palette.card
+    val accent = if (isIncognito) palette.incognitoAccent else palette.primary
+
+    val voiceSearchLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val spoken = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
+        if (!spoken.isNullOrBlank()) {
+            addressText = spoken
+            onNavigate(spoken)
+        }
+    }
+
+    fun launchVoiceSearch() {
+        runCatching {
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak to search")
+            }
+            voiceSearchLauncher.launch(intent)
+        }.onFailure {
+            onShowMessage("Voice search is not available on this device")
+        }
+    }
 
     fun currentUa(): String = if (desktopUserAgent) {
         HttpClientProvider.DEFAULT_DESKTOP_USER_AGENT
@@ -240,6 +288,8 @@ fun BrowserScreen(
             WebView(context).apply {
                 settings.apply {
                     javaScriptEnabled = true
+                    javaScriptCanOpenWindowsAutomatically = true
+                    setSupportMultipleWindows(true)
                     loadWithOverviewMode = true
                     useWideViewPort = true
                     setSupportZoom(true)
@@ -247,19 +297,17 @@ fun BrowserScreen(
                     displayZoomControls = false
                     mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                     userAgentString = currentUa()
-                    setSupportMultipleWindows(false)
+                    // Google Drive & modern download pages require DOM storage for the Download button to work.
+                    domStorageEnabled = !tab.isIncognito
+                    databaseEnabled = !tab.isIncognito
                     if (tab.isIncognito) {
                         cacheMode = WebSettings.LOAD_NO_CACHE
-                        domStorageEnabled = false
-                        databaseEnabled = false
                         @Suppress("DEPRECATION")
                         saveFormData = false
-                    } else {
-                        domStorageEnabled = true
-                        databaseEnabled = true
                     }
                 }
                 CookieManager.getInstance().setAcceptCookie(true)
+                // Always allow third-party cookies for Drive <-> usercontent.google.com download handshake
                 CookieManager.getInstance().setAcceptThirdPartyCookies(this, !tab.isIncognito)
 
                 webViewClient = object : WebViewClient() {
@@ -269,7 +317,10 @@ fun BrowserScreen(
                     ): WebResourceResponse? {
                         if (adBlockState && request != null) {
                             val reqUrl = request.url?.toString().orEmpty()
-                            if (AdBlocker.shouldBlock(reqUrl, request.isForMainFrame, customDomainsState)) {
+                            // Never intercept Google Drive or download endpoints.
+                            if (!RedirectGuard.isTrustedDownloadHost(reqUrl) &&
+                                AdBlocker.shouldBlock(reqUrl, request.isForMainFrame, customDomainsState)
+                            ) {
                                 mainHandler.post { onBlockedAd(tab.id) }
                                 return WebResourceResponse(
                                     "text/plain",
@@ -284,6 +335,15 @@ fun BrowserScreen(
                     override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                         val target = request?.url?.toString() ?: return false
                         val scheme = request.url.scheme?.lowercase()
+
+                        // Handle Android intent:// URLs cleanly using browser_fallback_url (fixes many download buttons!)
+                        if (scheme == "intent") {
+                            val fallback = RedirectGuard.parseIntentFallbackUrl(target)
+                            if (fallback != null) {
+                                view?.loadUrl(fallback)
+                            }
+                            return true
+                        }
                         if (scheme != "http" && scheme != "https") {
                             return true
                         }
@@ -324,10 +384,10 @@ fun BrowserScreen(
 
                     override fun onPageFinished(view: WebView?, url: String?) {
                         onUpdateTabMeta(tab.id, url, view?.title, false, 100, false)
-                        if (adBlockState) {
+                        if (adBlockState && !RedirectGuard.isTrustedDownloadHost(url)) {
                             view?.evaluateJavascript(AdBlocker.COSMETIC_FILTER_JS, null)
                         }
-                        if (redirectGuardState) {
+                        if (redirectGuardState && !RedirectGuard.isTrustedDownloadHost(url)) {
                             view?.evaluateJavascript(RedirectGuard.POPUP_AND_REDIRECT_GUARD_JS, null)
                         }
                     }
@@ -340,6 +400,58 @@ fun BrowserScreen(
 
                     override fun onReceivedTitle(view: WebView?, title: String?) {
                         onUpdateTabMeta(tab.id, null, title, null, null, false)
+                    }
+
+                    // Key fix for Google Drive, MediaFire & modern Download buttons that open a new window/tab!
+                    override fun onCreateWindow(
+                        view: WebView?,
+                        isDialog: Boolean,
+                        isUserGesture: Boolean,
+                        resultMsg: Message?
+                    ): Boolean {
+                        if (!isUserGesture || resultMsg == null) return false
+                        val tempWebView = WebView(context).apply {
+                            webViewClient = object : WebViewClient() {
+                                override fun shouldOverrideUrlLoading(
+                                    popupView: WebView?,
+                                    popupRequest: WebResourceRequest?
+                                ): Boolean {
+                                    val popupUrl = popupRequest?.url?.toString() ?: return true
+                                    val decision = RedirectGuard.evaluateNavigation(
+                                        currentUrl = view?.url,
+                                        targetUrl = popupUrl,
+                                        isHttpRedirect = false,
+                                        adBlockEnabled = adBlockState,
+                                        redirectGuardEnabled = redirectGuardState,
+                                        customBlockedDomains = customDomainsState
+                                    )
+                                    if (decision.shouldBlock) {
+                                        mainHandler.post {
+                                            onBlockedAd(tab.id)
+                                            decision.reason?.let { onShowMessage(it) }
+                                        }
+                                    } else if (looksLikeDirectDownload(popupUrl)) {
+                                        onDownloadIntercepted(
+                                            popupUrl,
+                                            view?.settings?.userAgentString,
+                                            null,
+                                            null,
+                                            -1L,
+                                            view?.url
+                                        )
+                                    } else {
+                                        // Open legitimate popup/download window in current tab (fixes Google Drive!)
+                                        view?.loadUrl(popupUrl)
+                                    }
+                                    runCatching { popupView?.destroy() }
+                                    return true
+                                }
+                            }
+                        }
+                        val transport = resultMsg.obj as? WebView.WebViewTransport ?: return false
+                        transport.webView = tempWebView
+                        resultMsg.sendToTarget()
+                        return true
                     }
                 }
 
@@ -357,15 +469,11 @@ fun BrowserScreen(
         }
     }
 
-    // Apply UA change live across open tabs.
     LaunchedEffect(desktopUserAgent) {
         val ua = currentUa()
-        webViews.values.forEach { wv ->
-            wv.settings.userAgentString = ua
-        }
+        webViews.values.forEach { wv -> wv.settings.userAgentString = ua }
     }
 
-    // Execute navigation commands emitted by ViewModel (including Refresh in Browser).
     LaunchedEffect(pendingNavCommand) {
         pendingNavCommand.collect { (tabId, targetUrl) ->
             if (targetUrl != BrowserTab.HOME_URL) {
@@ -375,16 +483,14 @@ fun BrowserScreen(
         }
     }
 
-    // Clean up closed tab WebViews (and wipe incognito cache/history/form data).
     LaunchedEffect(tabs) {
         val liveIds = tabs.map { it.id }.toSet()
-        val staleIds = webViews.keys.filter { it !in liveIds }
-        staleIds.forEach { id -> destroyWebView(id) }
+        webViews.keys.filter { it !in liveIds }.forEach { destroyWebView(it) }
     }
 
     DisposableEffect(Unit) {
         onDispose {
-            webViews.keys.toList().forEach { id -> destroyWebView(id) }
+            webViews.keys.toList().forEach { destroyWebView(it) }
         }
     }
 
@@ -408,9 +514,7 @@ fun BrowserScreen(
                 return
             }
         }
-        if (!fallbackUrl.isNullOrBlank()) {
-            onNavigate(fallbackUrl)
-        }
+        if (!fallbackUrl.isNullOrBlank()) onNavigate(fallbackUrl)
     }
 
     fun buildTabHistoryEntries(tab: BrowserTab): List<TabHistoryEntry> {
@@ -432,400 +536,599 @@ fun BrowserScreen(
         }
     }
 
-    val activeWebView = if (!isHome) webViews[activeTab.id] else null
-    BackHandler(enabled = activeWebView?.canGoBack() == true) {
-        activeWebView?.goBack()
+    fun shareCurrentPage() {
+        if (isHome) return
+        runCatching {
+            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_SUBJECT, activeTab.title)
+                putExtra(Intent.EXTRA_TEXT, activeTab.url)
+            }
+            context.startActivity(Intent.createChooser(shareIntent, "Share link"))
+        }
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(screenBg)
-    ) {
-        // Pinned Link Refresh Mode Banner (UC Browser signature UX!)
-        if (refreshMode != null) {
-            Surface(
-                color = AmberExpired.copy(alpha = 0.18f),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Link,
-                        contentDescription = null,
-                        tint = AmberExpired,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Refreshing link (${refreshMode.downloadedPercent}% saved)",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = AmberExpired,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = "Tap the download button for ${refreshMode.fileName} to capture a fresh link",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = TextPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    IconButton(onClick = onCancelRefreshMode, modifier = Modifier.size(32.dp)) {
-                        Icon(Icons.Rounded.Close, contentDescription = "Cancel refresh", tint = AmberExpired)
-                    }
-                }
-            }
+    val activeWebView = if (!isHome) webViews[activeTab.id] else null
+    BackHandler(enabled = showMenuDrawer || activeWebView?.canGoBack() == true) {
+        if (showMenuDrawer) {
+            showMenuDrawer = false
+        } else {
+            activeWebView?.goBack()
         }
+    }
 
-        // Top Omnibox Toolbar
-        Surface(
-            color = toolbarSurface,
-            tonalElevation = 2.dp,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 6.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    IconButton(onClick = onGoHome, modifier = Modifier.size(34.dp)) {
-                        Icon(
-                            imageVector = if (isIncognito) Icons.Rounded.VisibilityOff else Icons.Rounded.Home,
-                            contentDescription = "Home",
-                            tint = if (isIncognito) IncognitoAccent else TextSecondary
-                        )
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(22.dp))
-                            .background(if (isIncognito) IncognitoCard else NavyElevated)
-                            .padding(horizontal = 12.dp, vertical = 9.dp)
-                    ) {
-                        if (addressText.isEmpty()) {
-                            Text(
-                                text = if (isIncognito) "Search privately..." else "Search or enter URL",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = if (isIncognito) IncognitoAccent.copy(alpha = 0.7f) else TextSecondary,
-                                maxLines = 1
-                            )
-                        }
-                        BasicTextField(
-                            value = addressText,
-                            onValueChange = { addressText = it },
-                            singleLine = true,
-                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = TextPrimary),
-                            cursorBrush = SolidColor(accent),
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
-                            keyboardActions = KeyboardActions(
-                                onGo = {
-                                    if (addressText.isNotBlank()) {
-                                        onNavigate(addressText)
-                                    }
-                                }
-                            ),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-
-                    // Ad Block Shield Toggle + live blocked count badge
-                    Box(
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clip(CircleShape)
-                            .clickable {
-                                onToggleAdBlock()
-                                if (!isHome) {
-                                    webViews[activeTab.id]?.reload()
-                                }
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Shield,
-                            contentDescription = "Toggle Ad Block",
-                            tint = if (adBlockEnabled) EmeraldDone else TextSecondary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        if (adBlockEnabled && activeTab.blockedAdsCount > 0) {
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .offset(x = (-1).dp, y = 2.dp)
-                                    .clip(CircleShape)
-                                    .background(EmeraldDone)
-                                    .padding(horizontal = 4.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = if (activeTab.blockedAdsCount > 99) "99+" else "${activeTab.blockedAdsCount}",
-                                    color = Color(0xFF042611),
-                                    fontSize = 8.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                        }
-                    }
-
-                    // Bookmark button (hidden in Incognito to keep browsing private)
-                    if (!isHome && !isIncognito) {
-                        IconButton(
-                            onClick = { onToggleBookmark(activeTab.title, activeTab.url) },
-                            modifier = Modifier.size(34.dp)
-                        ) {
-                            Icon(
-                                imageVector = if (isBookmarked) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
-                                contentDescription = "Bookmark",
-                                tint = if (isBookmarked) CyanTurbo else TextSecondary,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                    }
-
-                    IconButton(
-                        onClick = onToggleDesktopUa,
-                        modifier = Modifier.size(34.dp)
-                    ) {
-                        Icon(
-                            imageVector = if (desktopUserAgent) Icons.Rounded.DesktopWindows else Icons.Rounded.Smartphone,
-                            contentDescription = "Toggle Desktop Mode",
-                            tint = if (desktopUserAgent) accent else TextSecondary,
-                            modifier = Modifier.size(19.dp)
-                        )
-                    }
-
-                    // Multi-tab count button
-                    Box(
-                        modifier = Modifier
-                            .size(28.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(cardBg)
-                            .border(1.dp, accent.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
-                            .clickable { showTabSwitcher = true },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "${tabs.size}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = accent
-                        )
-                    }
-                    Spacer(Modifier.width(4.dp))
-                }
-
-                if (activeTab.isLoading && !isHome) {
-                    LinearProgressIndicator(
-                        progress = { (activeTab.progress / 100f).coerceIn(0.05f, 1f) },
+    Box(modifier = Modifier.fillMaxSize().background(screenBg)) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            // Link Refresh Mode Banner (UC Browser expired-link resume!)
+            if (refreshMode != null) {
+                Surface(color = AmberExpired.copy(alpha = 0.16f), modifier = Modifier.fillMaxWidth()) {
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(2.5.dp),
-                        color = accent,
-                        trackColor = NavyElevated
-                    )
-                }
-            }
-        }
-
-        // Cross-Site Redirect Recovery Bar: jump straight back to your main website past 2-3 redirect hops!
-        if (!isHome && activeTab.isAwayFromMainSite && !activeTab.mainSiteDomain.isNullOrBlank()) {
-            val currentHost = RedirectGuard.extractHost(activeTab.url) ?: "other site"
-            Surface(
-                color = AmberExpired.copy(alpha = 0.16f),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.WarningAmber,
-                        contentDescription = null,
-                        tint = AmberExpired,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Left ${activeTab.mainSiteDomain}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = AmberExpired,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = "Now on $currentHost",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = TextSecondary,
-                            fontSize = 10.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    TextButton(
-                        onClick = { jumpBackToMainSite(activeTab) },
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("Back to Site", color = EmeraldDone, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
-                    }
-                    TextButton(
-                        onClick = {
-                            onBlockDomain(currentHost)
-                            jumpBackToMainSite(activeTab)
-                        },
-                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
-                    ) {
-                        Icon(Icons.Rounded.Block, contentDescription = null, tint = CoralError, modifier = Modifier.size(13.dp))
-                        Spacer(Modifier.width(2.dp))
-                        Text("Block", color = CoralError, style = MaterialTheme.typography.labelSmall)
-                    }
-                    TextButton(
-                        onClick = { onPinCurrentSiteAsMain(activeTab.id) },
-                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
-                    ) {
-                        Text("Stay", color = TextSecondary, style = MaterialTheme.typography.labelSmall)
-                    }
-                }
-            }
-        }
-
-        // Main Browser Viewport or Speed Dial Home
-        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            if (isHome) {
-                SpeedDialHome(
-                    isIncognito = isIncognito,
-                    defaultConnections = defaultConnections,
-                    adBlockEnabled = adBlockEnabled,
-                    speedDialItems = speedDialItems,
-                    bookmarks = bookmarks,
-                    expiredCount = expiredDownloads.size,
-                    editMode = speedDialEditMode,
-                    onToggleEditMode = { speedDialEditMode = !speedDialEditMode },
-                    onAddSpeedDialClick = { showAddSpeedDial = true },
-                    onEditSpeedDialClick = { editingSpeedDial = it },
-                    onDeleteSpeedDial = onDeleteSpeedDial,
-                    onMoveSpeedDial = onMoveSpeedDial,
-                    onResetSpeedDial = onResetSpeedDial,
-                    onOpenUrl = onNavigate,
-                    onDeleteBookmark = onDeleteBookmark,
-                    onJumpToDownloads = onJumpToDownloads,
-                    onOpenIncognito = { onNewTab(true) }
-                )
-            } else {
-                key(activeTab.id) {
-                    val webView = getOrCreateWebView(activeTab)
-                    LaunchedEffect(activeTab.id, activeTab.url) {
-                        if (webView.url.isNullOrBlank() && activeTab.url != BrowserTab.HOME_URL) {
-                            webView.loadUrl(activeTab.url)
+                        Icon(Icons.Rounded.Link, contentDescription = null, tint = AmberExpired, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                "Refreshing link (${refreshMode.downloadedPercent}% saved)",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = AmberExpired,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                "Tap Download for ${refreshMode.fileName}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (isIncognito) Color.White else palette.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        IconButton(onClick = onCancelRefreshMode, modifier = Modifier.size(30.dp)) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Cancel", tint = AmberExpired)
                         }
                     }
-                    AndroidView(
-                        factory = {
-                            (webView.parent as? ViewGroup)?.removeView(webView)
-                            webView
-                        },
-                        modifier = Modifier.fillMaxSize()
+                }
+            }
+
+            // Top Search / URL Bar (matches screenshot #1 cleanly on Home, compact omnibox when browsing!)
+            Surface(color = barSurface, modifier = Modifier.fillMaxWidth()) {
+                Column {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (!isHome) {
+                            // Live Ad Block Shield button when browsing
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .clickable {
+                                        onToggleAdBlock()
+                                        webViews[activeTab.id]?.reload()
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Shield,
+                                    contentDescription = "Ad Block",
+                                    tint = if (adBlockEnabled) EmeraldDone else palette.textSecondary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                if (adBlockEnabled && activeTab.blockedAdsCount > 0) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .offset(x = 1.dp, y = 2.dp)
+                                            .clip(CircleShape)
+                                            .background(EmeraldDone)
+                                            .padding(horizontal = 3.dp)
+                                    ) {
+                                        Text(
+                                            if (activeTab.blockedAdsCount > 99) "99+" else "${activeTab.blockedAdsCount}",
+                                            color = Color.White,
+                                            fontSize = 8.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.width(6.dp))
+                        }
+
+                        // Rounded pill search box (Screenshot #1 style!)
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(46.dp)
+                                .clip(RoundedCornerShape(24.dp))
+                                .background(if (isIncognito) palette.incognitoCard else palette.surface)
+                                .border(1.2.dp, if (isIncognito) palette.incognitoAccent.copy(alpha = 0.5f) else palette.outline, RoundedCornerShape(24.dp))
+                                .padding(horizontal = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            // Colored Google-style G monogram (or incognito eye)
+                            if (isIncognito) {
+                                Icon(
+                                    Icons.Rounded.VisibilityOff,
+                                    contentDescription = null,
+                                    tint = palette.incognitoAccent,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            } else {
+                                Text(
+                                    text = "G",
+                                    fontSize = 19.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = Color(0xFF4285F4)
+                                )
+                            }
+                            Spacer(Modifier.width(10.dp))
+                            Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                                if (addressText.isEmpty()) {
+                                    Text(
+                                        text = if (isIncognito) "Search privately or URL" else "Search or Enter URL",
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (isIncognito) palette.incognitoAccent.copy(alpha = 0.8f) else palette.textPrimary.copy(alpha = 0.78f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                BasicTextField(
+                                    value = addressText,
+                                    onValueChange = { addressText = it },
+                                    singleLine = true,
+                                    textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                        color = if (isIncognito) Color.White else palette.textPrimary,
+                                        fontWeight = FontWeight.Medium
+                                    ),
+                                    cursorBrush = SolidColor(accent),
+                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                                    keyboardActions = KeyboardActions(
+                                        onGo = {
+                                            if (addressText.isNotBlank()) onNavigate(addressText)
+                                        }
+                                    ),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                            if (addressText.isNotEmpty() && !isHome) {
+                                IconButton(onClick = { addressText = "" }, modifier = Modifier.size(28.dp)) {
+                                    Icon(Icons.Rounded.Close, contentDescription = "Clear", tint = palette.textSecondary, modifier = Modifier.size(16.dp))
+                                }
+                            } else {
+                                IconButton(onClick = { launchVoiceSearch() }, modifier = Modifier.size(30.dp)) {
+                                    Icon(
+                                        Icons.Rounded.Mic,
+                                        contentDescription = "Voice search",
+                                        tint = if (isIncognito) palette.incognitoAccent else palette.textPrimary.copy(alpha = 0.75f),
+                                        modifier = Modifier.size(21.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (activeTab.isLoading && !isHome) {
+                        LinearProgressIndicator(
+                            progress = { (activeTab.progress / 100f).coerceIn(0.05f, 1f) },
+                            modifier = Modifier.fillMaxWidth().height(2.5.dp),
+                            color = accent,
+                            trackColor = palette.elevated
+                        )
+                    }
+                }
+            }
+
+            // Cross-Site Redirect Recovery Bar (jumps straight past 2-3 redirects to your main site!)
+            if (!isHome && activeTab.isAwayFromMainSite && !activeTab.mainSiteDomain.isNullOrBlank()) {
+                val currentHost = RedirectGuard.extractHost(activeTab.url) ?: "other site"
+                Surface(color = AmberExpired.copy(alpha = 0.14f), modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = AmberExpired, modifier = Modifier.size(16.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Left ${activeTab.mainSiteDomain}", style = MaterialTheme.typography.labelSmall, color = AmberExpired, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("Now on $currentHost", fontSize = 10.sp, color = palette.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        TextButton(onClick = { jumpBackToMainSite(activeTab) }, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)) {
+                            Text("Back to Site", color = EmeraldDone, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                        }
+                        TextButton(
+                            onClick = {
+                                onBlockDomain(currentHost)
+                                jumpBackToMainSite(activeTab)
+                            },
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Icon(Icons.Rounded.Block, contentDescription = null, tint = CoralError, modifier = Modifier.size(13.dp))
+                            Spacer(Modifier.width(2.dp))
+                            Text("Block", color = CoralError, style = MaterialTheme.typography.labelSmall)
+                        }
+                        TextButton(
+                            onClick = { onPinCurrentSiteAsMain(activeTab.id) },
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
+                        ) {
+                            Text("Stay", color = palette.textSecondary, style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                }
+            }
+
+            // Google Drive 1-Tap Direct Download Helper Bar (always works even when Drive's web button struggles!)
+            val driveFileId = if (!isHome) GoogleDriveResolver.extractFileId(activeTab.url) else null
+            if (driveFileId != null) {
+                Surface(color = Color(0xFF2196F3).copy(alpha = 0.12f), modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                            Icon(Icons.Rounded.Download, contentDescription = null, tint = Color(0xFF1976D2), modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                "Google Drive file detected",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (isIncognito) Color.White else Color(0xFF0D47A1),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Button(
+                            onClick = {
+                                val directUrl = GoogleDriveResolver.toDirectDownloadUrl(activeTab.url)
+                                onDownloadIntercepted(
+                                    directUrl,
+                                    webViews[activeTab.id]?.settings?.userAgentString ?: currentUa(),
+                                    null,
+                                    null,
+                                    -1L,
+                                    activeTab.url
+                                )
+                            },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2196F3)),
+                            modifier = Modifier.height(32.dp)
+                        ) {
+                            Text("Fast Download", fontSize = 12.sp, color = Color.White)
+                        }
+                    }
+                }
+            }
+
+            // Main Viewport: Clean UC Browser Home OR Live WebView
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                if (isHome) {
+                    UcHomeScreen(
+                        isIncognito = isIncognito,
+                        speedDialItems = speedDialItems,
+                        historyItems = historyItems,
+                        expiredDownloadsCount = expiredDownloads.size,
+                        onOpenUrl = onNavigate,
+                        onOpenDownloads = onJumpToDownloads,
+                        onOpenManageCards = { showManageCardsDialog = true },
+                        onEditSpeedDial = { editingSpeedDial = it },
+                        onClearHistory = onClearAllHistory,
+                        onOpenHistoryDialog = {
+                            historyInitialThisTab = false
+                            showHistoryDialog = true
+                        }
                     )
+                } else {
+                    key(activeTab.id) {
+                        val webView = getOrCreateWebView(activeTab)
+                        LaunchedEffect(activeTab.id, activeTab.url) {
+                            if (webView.url.isNullOrBlank() && activeTab.url != BrowserTab.HOME_URL) {
+                                webView.loadUrl(activeTab.url)
+                            }
+                        }
+                        AndroidView(
+                            factory = {
+                                (webView.parent as? ViewGroup)?.removeView(webView)
+                                webView
+                            },
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                }
+            }
+
+            // Minimalist UC Browser 5-Icon Bottom Bar (Screenshot #1 style!)
+            Surface(color = barSurface, shadowElevation = 4.dp, modifier = Modifier.fillMaxWidth()) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    // Subtle handle pill above bottom bar
+                    Box(
+                        modifier = Modifier
+                            .padding(top = 6.dp, bottom = 2.dp)
+                            .width(24.dp)
+                            .height(3.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(palette.textSecondary.copy(alpha = 0.25f))
+                            .clickable { showMenuDrawer = true }
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceAround,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val canGoBack = !isHome && webViews[activeTab.id]?.canGoBack() == true
+                        Box(
+                            modifier = Modifier
+                                .size(42.dp)
+                                .clip(CircleShape)
+                                .combinedClickable(
+                                    enabled = canGoBack,
+                                    onClick = { webViews[activeTab.id]?.goBack() },
+                                    onLongClick = {
+                                        historyInitialThisTab = true
+                                        showHistoryDialog = true
+                                    }
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
+                                contentDescription = "Back",
+                                tint = if (canGoBack) (if (isIncognito) Color.White else palette.textPrimary) else palette.textSecondary.copy(alpha = 0.35f),
+                                modifier = Modifier.size(28.dp)
+                            )
+                        }
+                        val canGoForward = !isHome && webViews[activeTab.id]?.canGoForward() == true
+                        IconButton(
+                            onClick = { webViews[activeTab.id]?.goForward() },
+                            enabled = canGoForward
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                contentDescription = "Forward",
+                                tint = if (canGoForward) (if (isIncognito) Color.White else palette.textPrimary) else palette.textSecondary.copy(alpha = 0.35f),
+                                modifier = Modifier.size(28.dp)
+                            )
+                        }
+                        IconButton(onClick = { showMenuDrawer = true }) {
+                            Icon(
+                                Icons.Rounded.Menu,
+                                contentDescription = "Menu",
+                                tint = if (isIncognito) Color.White else palette.textPrimary,
+                                modifier = Modifier.size(25.dp)
+                            )
+                        }
+                        // Tabs square count box
+                        Box(
+                            modifier = Modifier
+                                .size(24.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .border(1.6.dp, if (isIncognito) palette.incognitoAccent else palette.textPrimary, RoundedCornerShape(6.dp))
+                                .clickable { showTabSwitcher = true },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "${tabs.size}",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (isIncognito) palette.incognitoAccent else palette.textPrimary
+                            )
+                        }
+                        IconButton(onClick = onGoHome) {
+                            Icon(
+                                Icons.Rounded.Home,
+                                contentDescription = "Home",
+                                tint = if (isIncognito) Color.White else palette.textPrimary,
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
+                    }
                 }
             }
         }
 
-        // Compact Navigation Footer Bar
-        Surface(color = toolbarSurface, modifier = Modifier.fillMaxWidth()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                // Back button: tap = back 1 page, long-press = jump past redirects (This Tab history)
-                val canGoBack = !isHome && webViews[activeTab.id]?.canGoBack() == true
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .combinedClickable(
-                            enabled = canGoBack,
-                            onClick = { webViews[activeTab.id]?.goBack() },
-                            onLongClick = {
-                                historyInitialThisTab = true
-                                showHistoryDialog = true
-                            }
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        Icons.AutoMirrored.Rounded.ArrowBack,
-                        contentDescription = "Back (long-press for tab history)",
-                        tint = if (canGoBack) TextPrimary else TextSecondary.copy(alpha = 0.4f)
-                    )
-                }
-                IconButton(
-                    onClick = { webViews[activeTab.id]?.goForward() },
-                    enabled = !isHome && webViews[activeTab.id]?.canGoForward() == true
-                ) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowForward, contentDescription = "Forward")
-                }
-                IconButton(
-                    onClick = {
-                        if (isHome) return@IconButton
-                        webViews[activeTab.id]?.reload()
-                    },
-                    enabled = !isHome
-                ) {
-                    Icon(Icons.Rounded.Refresh, contentDescription = "Reload")
-                }
-                // History button (This Tab redirect-skipping stack + All History)
-                IconButton(onClick = {
+        // Slide-up UC Browser Menu Drawer (Screenshot #2!)
+        if (showMenuDrawer) {
+            UcMenuDrawer(
+                isIncognito = isIncognito,
+                isHome = isHome,
+                isBookmarked = isBookmarked,
+                nightMode = nightMode,
+                adBlockEnabled = adBlockEnabled,
+                redirectGuardEnabled = redirectGuardEnabled,
+                totalBlockedAds = totalBlockedAds,
+                totalDownloadedBytes = totalDownloadedBytes,
+                activeDownloadsCount = activeDownloadsCount,
+                expiredDownloadsCount = expiredDownloads.size,
+                onDismiss = { showMenuDrawer = false },
+                onOpenBookmarks = { showBookmarksDialog = true },
+                onOpenHistory = {
                     historyInitialThisTab = !isHome
                     showHistoryDialog = true
-                }) {
-                    Icon(Icons.Rounded.History, contentDescription = "History")
+                },
+                onOpenDownloads = onJumpToDownloads,
+                onOpenIncognito = { onNewTab(true) },
+                onOpenTools = { showToolsDialog = true },
+                onToggleBookmark = { onToggleBookmark(activeTab.title, activeTab.url) },
+                onToggleNightMode = onToggleNightMode,
+                onRefresh = {
+                    if (!isHome) webViews[activeTab.id]?.reload()
+                },
+                onToggleAdBlock = {
+                    onToggleAdBlock()
+                    if (!isHome) webViews[activeTab.id]?.reload()
+                },
+                onShare = { shareCurrentPage() },
+                onOpenSettings = onOpenSettings,
+                onClearIncognitoOrExit = {
+                    if (incognitoCount > 0) onCloseAllIncognito()
+                    else onShowMessage("Ready")
                 }
-                // One-tap Incognito Tab shortcut
-                IconButton(onClick = { onNewTab(true) }) {
-                    Icon(
-                        Icons.Rounded.VisibilityOff,
-                        contentDescription = "New Incognito Tab",
-                        tint = if (isIncognito) IncognitoAccent else TextSecondary
-                    )
-                }
-                IconButton(onClick = { onNewTab(false) }) {
-                    Icon(Icons.Rounded.Add, contentDescription = "New Tab")
-                }
-            }
+            )
         }
     }
 
-    // Tab Switcher Dialog (normal + incognito tabs)
-    if (showTabSwitcher) {
+    // Manage Cards / Customize Speed Dial Dialog
+    if (showManageCardsDialog) {
         AlertDialog(
-            containerColor = NavyCard,
-            onDismissRequest = { showTabSwitcher = false },
+            containerColor = palette.surface,
+            onDismissRequest = { showManageCardsDialog = false },
             title = {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Open Tabs (${tabs.size})")
+                    Text("Manage Speed Dial", color = palette.textPrimary)
+                    TextButton(onClick = onResetSpeedDial) {
+                        Icon(Icons.Rounded.RestartAlt, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(3.dp))
+                        Text("Reset")
+                    }
+                }
+            },
+            text = {
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(speedDialItems, key = { it.id }) { item ->
+                        val idx = speedDialItems.indexOfFirst { it.id == item.id }
+                        Surface(color = palette.card, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier.size(30.dp).clip(RoundedCornerShape(8.dp)).background(Color(item.colorHex)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(item.title.firstOrNull()?.uppercase() ?: "?", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                }
+                                Spacer(Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(item.title, style = MaterialTheme.typography.labelMedium, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(item.url, fontSize = 10.sp, color = palette.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                IconButton(onClick = { onMoveSpeedDial(item.id, -1) }, enabled = idx > 0, modifier = Modifier.size(28.dp)) {
+                                    Icon(Icons.AutoMirrored.Rounded.KeyboardArrowLeft, contentDescription = "Up", modifier = Modifier.size(16.dp))
+                                }
+                                IconButton(onClick = { onMoveSpeedDial(item.id, 1) }, enabled = idx < speedDialItems.lastIndex, modifier = Modifier.size(28.dp)) {
+                                    Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = "Down", modifier = Modifier.size(16.dp))
+                                }
+                                IconButton(onClick = { editingSpeedDial = item }, modifier = Modifier.size(28.dp)) {
+                                    Icon(Icons.Rounded.Edit, contentDescription = "Edit", modifier = Modifier.size(16.dp))
+                                }
+                                IconButton(onClick = { onDeleteSpeedDial(item.id) }, modifier = Modifier.size(28.dp)) {
+                                    Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete", tint = CoralError, modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = { showAddSpeedDial = true }, colors = ButtonDefaults.buttonColors(containerColor = palette.primary)) {
+                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Add Website")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showManageCardsDialog = false }) { Text("Done") }
+            }
+        )
+    }
+
+    // Bookmarks Dialog
+    if (showBookmarksDialog) {
+        AlertDialog(
+            containerColor = palette.surface,
+            onDismissRequest = { showBookmarksDialog = false },
+            title = { Text("Bookmarks (${bookmarks.size})", color = palette.textPrimary) },
+            text = {
+                if (bookmarks.isEmpty()) {
+                    Text("No bookmarks saved yet. Open Menu → Add Bookmark on any page.", style = MaterialTheme.typography.bodySmall, color = palette.textSecondary)
+                } else {
+                    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(bookmarks, key = { it.id }) { bm ->
+                            Surface(
+                                color = palette.card,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth().clickable {
+                                    onNavigate(bm.url)
+                                    showBookmarksDialog = false
+                                }
+                            ) {
+                                Row(modifier = Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Rounded.Bookmark, contentDescription = null, tint = Color(0xFF00C9A7), modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(bm.title, style = MaterialTheme.typography.labelMedium, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(bm.url, fontSize = 10.sp, color = palette.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    IconButton(onClick = { onDeleteBookmark(bm.id) }, modifier = Modifier.size(28.dp)) {
+                                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete", tint = palette.textSecondary, modifier = Modifier.size(16.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showBookmarksDialog = false }) { Text("Close") } }
+        )
+    }
+
+    // Quick Tools Dialog (from UC Menu Drawer "Tools")
+    if (showToolsDialog) {
+        AlertDialog(
+            containerColor = palette.surface,
+            onDismissRequest = { showToolsDialog = false },
+            title = { Text("Quick Tools", color = palette.textPrimary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Ad Blocker", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
+                            Text("Blocks ads & trackers", style = MaterialTheme.typography.bodySmall, color = palette.textSecondary)
+                        }
+                        Switch(checked = adBlockEnabled, onCheckedChange = { onToggleAdBlock() })
+                    }
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Redirect Guard", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
+                            Text("Blocks popups & ad hijacks", style = MaterialTheme.typography.bodySmall, color = palette.textSecondary)
+                        }
+                        Switch(checked = redirectGuardEnabled, onCheckedChange = { onToggleRedirectGuard() })
+                    }
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Desktop Site", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
+                            Text("Request desktop pages", style = MaterialTheme.typography.bodySmall, color = palette.textSecondary)
+                        }
+                        Switch(checked = desktopUserAgent, onCheckedChange = { onToggleDesktopUa() })
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showToolsDialog = false }) { Text("Done") } }
+        )
+    }
+
+    // Tab Switcher Dialog
+    if (showTabSwitcher) {
+        AlertDialog(
+            containerColor = palette.surface,
+            onDismissRequest = { showTabSwitcher = false },
+            title = {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("Open Tabs (${tabs.size})", color = palette.textPrimary)
                     if (incognitoCount > 0) {
-                        TextButton(onClick = {
-                            onCloseAllIncognito()
-                            showTabSwitcher = false
-                        }) {
-                            Text("Clear Incognito", color = IncognitoAccent, style = MaterialTheme.typography.labelMedium)
+                        TextButton(onClick = { onCloseAllIncognito(); showTabSwitcher = false }) {
+                            Text("Clear Incognito", color = palette.incognitoAccent, style = MaterialTheme.typography.labelMedium)
                         }
                     }
                 }
@@ -835,66 +1138,33 @@ fun BrowserScreen(
                     items(tabs, key = { it.id }) { tab ->
                         val isCurrent = tab.id == activeTabId
                         val tabBg = when {
-                            tab.isIncognito && isCurrent -> IncognitoAccent.copy(alpha = 0.25f)
-                            tab.isIncognito -> IncognitoCard
-                            isCurrent -> CyanTurbo.copy(alpha = 0.16f)
-                            else -> NavyElevated
+                            tab.isIncognito && isCurrent -> palette.incognitoAccent.copy(alpha = 0.25f)
+                            tab.isIncognito -> palette.incognitoCard
+                            isCurrent -> palette.primary.copy(alpha = 0.14f)
+                            else -> palette.card
                         }
-                        val tabTint = if (tab.isIncognito) IncognitoAccent else if (isCurrent) CyanTurbo else TextSecondary
                         Surface(
                             color = tabBg,
                             shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    onSelectTab(tab.id)
-                                    showTabSwitcher = false
-                                }
+                            modifier = Modifier.fillMaxWidth().clickable {
+                                onSelectTab(tab.id)
+                                showTabSwitcher = false
+                            }
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
+                            Row(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Icon(
                                     imageVector = if (tab.isIncognito) Icons.Rounded.VisibilityOff else Icons.Rounded.Language,
                                     contentDescription = null,
-                                    tint = tabTint,
+                                    tint = if (tab.isIncognito) palette.incognitoAccent else if (isCurrent) palette.primary else palette.textSecondary,
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Spacer(Modifier.width(10.dp))
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text(
-                                            tab.title,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            style = MaterialTheme.typography.titleMedium,
-                                            modifier = Modifier.weight(1f, fill = false)
-                                        )
-                                        if (tab.isIncognito) {
-                                            Spacer(Modifier.width(6.dp))
-                                            Text(
-                                                "PRIVATE",
-                                                fontSize = 9.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = IncognitoAccent
-                                            )
-                                        }
-                                    }
-                                    Text(
-                                        if (tab.url == BrowserTab.HOME_URL) {
-                                            if (tab.isIncognito) "Incognito Speed Dial" else "Speed Dial"
-                                        } else tab.url,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        style = MaterialTheme.typography.bodySmall
-                                    )
+                                    Text(tab.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
+                                    Text(if (tab.url == BrowserTab.HOME_URL) (if (tab.isIncognito) "Incognito Home" else "Home") else tab.url, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = palette.textSecondary)
                                 }
-                                IconButton(
-                                    onClick = { onCloseTab(tab.id) },
-                                    modifier = Modifier.size(30.dp)
-                                ) {
-                                    Icon(Icons.Rounded.Close, contentDescription = "Close tab", tint = TextSecondary)
+                                IconButton(onClick = { onCloseTab(tab.id) }, modifier = Modifier.size(30.dp)) {
+                                    Icon(Icons.Rounded.Close, contentDescription = "Close", tint = palette.textSecondary)
                                 }
                             }
                         }
@@ -903,27 +1173,14 @@ fun BrowserScreen(
             },
             confirmButton = {
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    TextButton(
-                        onClick = {
-                            onNewTab(true)
-                            showTabSwitcher = false
-                        }
-                    ) { Text("+ Incognito", color = IncognitoAccent) }
-                    TextButton(
-                        onClick = {
-                            onNewTab(false)
-                            showTabSwitcher = false
-                        }
-                    ) { Text("+ Tab", color = CyanTurbo) }
+                    TextButton(onClick = { onNewTab(true); showTabSwitcher = false }) { Text("+ Incognito", color = palette.incognitoAccent) }
+                    TextButton(onClick = { onNewTab(false); showTabSwitcher = false }) { Text("+ Tab", color = palette.primary) }
                 }
             },
-            dismissButton = {
-                TextButton(onClick = { showTabSwitcher = false }) { Text("Close") }
-            }
+            dismissButton = { TextButton(onClick = { showTabSwitcher = false }) { Text("Close") } }
         )
     }
 
-    // Add / Edit Speed Dial Dialog
     if (showAddSpeedDial) {
         SpeedDialEditorDialog(
             existing = null,
@@ -982,273 +1239,110 @@ fun BrowserScreen(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun SpeedDialHome(
+private fun UcHomeScreen(
     isIncognito: Boolean,
-    defaultConnections: Int,
-    adBlockEnabled: Boolean,
     speedDialItems: List<SpeedDialEntity>,
-    bookmarks: List<BookmarkEntity>,
-    expiredCount: Int,
-    editMode: Boolean,
-    onToggleEditMode: () -> Unit,
-    onAddSpeedDialClick: () -> Unit,
-    onEditSpeedDialClick: (SpeedDialEntity) -> Unit,
-    onDeleteSpeedDial: (Long) -> Unit,
-    onMoveSpeedDial: (Long, Int) -> Unit,
-    onResetSpeedDial: () -> Unit,
+    historyItems: List<HistoryEntity>,
+    expiredDownloadsCount: Int,
     onOpenUrl: (String) -> Unit,
-    onDeleteBookmark: (Long) -> Unit,
-    onJumpToDownloads: () -> Unit,
-    onOpenIncognito: () -> Unit
+    onOpenDownloads: () -> Unit,
+    onOpenManageCards: () -> Unit,
+    onEditSpeedDial: (SpeedDialEntity) -> Unit,
+    onClearHistory: () -> Unit,
+    onOpenHistoryDialog: () -> Unit
 ) {
-    val cardColor = if (isIncognito) IncognitoCard else NavyCard
-    val accent = if (isIncognito) IncognitoAccent else CyanTurbo
+    val palette = LocalTurboPalette.current
+    val textColor = if (isIncognito) Color.White else palette.textPrimary
+    val mutedColor = if (isIncognito) Color.White.copy(alpha = 0.65f) else palette.textSecondary
+    var showMostVisitedMenu by remember { mutableStateOf(false) }
+
+    // Build compact 6-column grid tiles with Download & All Sites always accessible (matches Screenshot #1!)
+    val tiles: List<GridTile> = remember(speedDialItems) {
+        speedDialItems.map { GridTile(speedDial = it) } +
+            GridTile(specialKind = SpecialTileKind.DOWNLOAD) +
+            GridTile(specialKind = SpecialTileKind.ALL_SITES)
+    }
+    val rows = tiles.chunked(6)
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        item {
-            Card(
-                colors = CardDefaults.cardColors(containerColor = cardColor),
-                shape = RoundedCornerShape(18.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier.padding(18.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(48.dp)
-                            .clip(CircleShape)
-                            .background(accent.copy(alpha = 0.16f)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = if (isIncognito) Icons.Rounded.VisibilityOff else Icons.Rounded.Bolt,
-                            contentDescription = null,
-                            tint = accent,
-                            modifier = Modifier.size(26.dp)
-                        )
-                    }
-                    Spacer(Modifier.width(14.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            if (isIncognito) "Incognito Mode" else "TurboBrowser",
-                            style = MaterialTheme.typography.titleLarge
-                        )
-                        Text(
-                            if (isIncognito) {
-                                "Private tab • History, form data & cache cleared on close"
-                            } else {
-                                "Up to $defaultConnections parallel conn • Ad Block ${if (adBlockEnabled) "ON" else "OFF"}"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = accent
-                        )
-                    }
-                }
-            }
-        }
-
-        if (!isIncognito && expiredCount > 0) {
-            item {
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = AmberExpired.copy(alpha = 0.15f)),
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { onJumpToDownloads() }
-                ) {
-                    Row(
-                        modifier = Modifier.padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = AmberExpired)
-                        Spacer(Modifier.width(10.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                "$expiredCount expired download${if (expiredCount > 1) "s" else ""}",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = AmberExpired
-                            )
-                            Text(
-                                "Tap to refresh link & resume from saved progress",
-                                style = MaterialTheme.typography.bodySmall
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // Speed Dial Header with Customize / Add / Reset actions
-        item {
+        // 6-column rounded-square Speed Dial icon grid
+        items(rows.size) { rowIdx ->
+            val row = rows[rowIdx]
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Text("Speed Dial", style = MaterialTheme.typography.titleMedium, color = TextSecondary)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (editMode) {
-                        TextButton(onClick = onResetSpeedDial, contentPadding = PaddingValues(horizontal = 8.dp)) {
-                            Icon(Icons.Rounded.RestartAlt, contentDescription = null, modifier = Modifier.size(16.dp), tint = TextSecondary)
-                            Spacer(Modifier.width(2.dp))
-                            Text("Reset", color = TextSecondary, style = MaterialTheme.typography.labelMedium)
-                        }
-                    }
-                    TextButton(onClick = onToggleEditMode, contentPadding = PaddingValues(horizontal = 8.dp)) {
-                        Icon(
-                            if (editMode) Icons.Rounded.Close else Icons.Rounded.Edit,
-                            contentDescription = null,
-                            modifier = Modifier.size(15.dp),
-                            tint = accent
-                        )
-                        Spacer(Modifier.width(3.dp))
-                        Text(
-                            if (editMode) "Done" else "Customize",
-                            color = accent,
-                            style = MaterialTheme.typography.labelMedium
-                        )
-                    }
-                    TextButton(onClick = onAddSpeedDialClick, contentPadding = PaddingValues(horizontal = 8.dp)) {
-                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp), tint = accent)
-                        Text("Add", color = accent, style = MaterialTheme.typography.labelMedium)
-                    }
-                }
-            }
-        }
-
-        // Dynamic 3-column Speed Dial grid (rows inside LazyColumn so any count scrolls cleanly!)
-        val gridTiles: List<SpeedDialEntity?> = speedDialItems + listOf(null) // null = "+ Add Site" tile
-        val rows = gridTiles.chunked(3)
-        items(rows.size) { rowIndex ->
-            val rowItems = rows[rowIndex]
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                for (slot in 0 until 3) {
-                    if (slot < rowItems.size) {
-                        val item = rowItems[slot]
-                        if (item == null) {
-                            Card(
-                                colors = CardDefaults.cardColors(containerColor = cardColor.copy(alpha = 0.65f)),
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .border(1.dp, OutlineSubtle, RoundedCornerShape(14.dp))
-                                    .clickable { onAddSpeedDialClick() }
-                            ) {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 14.dp, horizontal = 8.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally
-                                ) {
+                for (col in 0 until 6) {
+                    if (col < row.size) {
+                        val tile = row[col]
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier
+                                .weight(1f)
+                                .combinedClickable(
+                                    onClick = {
+                                        when (tile.specialKind) {
+                                            SpecialTileKind.DOWNLOAD -> onOpenDownloads()
+                                            SpecialTileKind.ALL_SITES -> onOpenManageCards()
+                                            null -> tile.speedDial?.let { onOpenUrl(it.url) }
+                                        }
+                                    },
+                                    onLongClick = {
+                                        tile.speedDial?.let { onEditSpeedDial(it) }
+                                    }
+                                )
+                                .padding(horizontal = 2.dp, vertical = 2.dp)
+                        ) {
+                            when (tile.specialKind) {
+                                SpecialTileKind.DOWNLOAD -> {
                                     Box(
                                         modifier = Modifier
-                                            .size(36.dp)
-                                            .clip(CircleShape)
-                                            .background(accent.copy(alpha = 0.14f)),
+                                            .size(44.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(Brush.linearGradient(listOf(Color(0xFF42A5F5), Color(0xFF1E88E5)))),
                                         contentAlignment = Alignment.Center
                                     ) {
-                                        Icon(Icons.Rounded.Add, contentDescription = "Add site", tint = accent)
+                                        Icon(Icons.Rounded.Download, contentDescription = "Download", tint = Color.White, modifier = Modifier.size(26.dp))
                                     }
-                                    Spacer(Modifier.height(6.dp))
-                                    Text(
-                                        "Add Site",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = accent,
-                                        maxLines = 1
-                                    )
+                                    Spacer(Modifier.height(4.dp))
+                                    Text("Download", fontSize = 11.sp, color = textColor, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
-                            }
-                        } else {
-                            val badgeColor = Color(item.colorHex)
-                            val globalIdx = rowIndex * 3 + slot
-                            Card(
-                                colors = CardDefaults.cardColors(containerColor = cardColor),
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .combinedClickable(
-                                        onClick = {
-                                            if (editMode) onEditSpeedDialClick(item) else onOpenUrl(item.url)
-                                        },
-                                        onLongClick = { onEditSpeedDialClick(item) }
-                                    )
-                            ) {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(top = 12.dp, bottom = if (editMode) 4.dp else 12.dp, start = 6.dp, end = 6.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally
-                                ) {
+                                SpecialTileKind.ALL_SITES -> {
                                     Box(
                                         modifier = Modifier
-                                            .size(36.dp)
-                                            .clip(CircleShape)
-                                            .background(badgeColor.copy(alpha = 0.22f)),
+                                            .size(44.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(if (isIncognito) palette.incognitoCard else palette.card),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(Icons.Rounded.Apps, contentDescription = "All Sites", tint = Color(0xFF2196F3), modifier = Modifier.size(28.dp))
+                                    }
+                                    Spacer(Modifier.height(4.dp))
+                                    Text("All Sites", fontSize = 11.sp, color = textColor, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                null -> {
+                                    val sd = tile.speedDial!!
+                                    val tileColor = Color(sd.colorHex)
+                                    Box(
+                                        modifier = Modifier
+                                            .size(44.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(tileColor),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Text(
-                                            item.title.firstOrNull()?.uppercase() ?: "?",
-                                            color = badgeColor,
-                                            fontWeight = FontWeight.Bold
+                                            sd.title.firstOrNull()?.uppercase() ?: "?",
+                                            color = Color.White,
+                                            fontSize = 18.sp,
+                                            fontWeight = FontWeight.ExtraBold
                                         )
                                     }
-                                    Spacer(Modifier.height(6.dp))
-                                    Text(
-                                        item.title,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    if (editMode) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceEvenly,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            IconButton(
-                                                onClick = { onMoveSpeedDial(item.id, -1) },
-                                                enabled = globalIdx > 0,
-                                                modifier = Modifier.size(24.dp)
-                                            ) {
-                                                Icon(
-                                                    Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
-                                                    contentDescription = "Move left",
-                                                    modifier = Modifier.size(16.dp)
-                                                )
-                                            }
-                                            IconButton(
-                                                onClick = { onDeleteSpeedDial(item.id) },
-                                                modifier = Modifier.size(24.dp)
-                                            ) {
-                                                Icon(
-                                                    Icons.Rounded.DeleteOutline,
-                                                    contentDescription = "Delete",
-                                                    tint = Color(0xFFF87171),
-                                                    modifier = Modifier.size(15.dp)
-                                                )
-                                            }
-                                            IconButton(
-                                                onClick = { onMoveSpeedDial(item.id, 1) },
-                                                enabled = globalIdx < speedDialItems.lastIndex,
-                                                modifier = Modifier.size(24.dp)
-                                            ) {
-                                                Icon(
-                                                    Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                                                    contentDescription = "Move right",
-                                                    modifier = Modifier.size(16.dp)
-                                                )
-                                            }
-                                        }
-                                    }
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(sd.title, fontSize = 11.sp, color = textColor, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
                                 }
                             }
                         }
@@ -1259,81 +1353,153 @@ private fun SpeedDialHome(
             }
         }
 
-        if (!isIncognito) {
+        // Expired downloads compact alert pill if any
+        if (!isIncognito && expiredDownloadsCount > 0) {
             item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                Surface(
+                    color = AmberExpired.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth().clickable { onOpenDownloads() }
                 ) {
-                    Surface(
-                        color = IncognitoCard.copy(alpha = 0.7f),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .clickable { onOpenIncognito() }
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(
-                            modifier = Modifier.padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(Icons.Rounded.VisibilityOff, contentDescription = null, tint = IncognitoAccent, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text("Go Incognito", style = MaterialTheme.typography.labelMedium, color = IncognitoAccent)
-                        }
-                    }
-                    Surface(
-                        color = NavyCard,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                Icons.Rounded.Shield,
-                                contentDescription = null,
-                                tint = if (adBlockEnabled) EmeraldDone else TextSecondary,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                "Ad Block ${if (adBlockEnabled) "Active" else "Off"}",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (adBlockEnabled) EmeraldDone else TextSecondary
-                            )
-                        }
+                        Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = AmberExpired, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            "$expiredDownloadsCount expired download${if (expiredDownloadsCount > 1) "s" else ""} — tap to refresh & resume",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = AmberExpired
+                        )
                     }
                 }
             }
         }
 
-        if (!isIncognito && bookmarks.isNotEmpty()) {
+        // Most Visited Section (exact UC Browser visual style from Screenshot #1!)
+        if (!isIncognito) {
             item {
-                Text("Bookmarks", style = MaterialTheme.typography.titleMedium, color = TextSecondary)
-            }
-            items(bookmarks, key = { it.id }) { bm ->
-                Surface(
-                    color = NavyCard,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { onOpenUrl(bm.url) }
+                Spacer(Modifier.height(4.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(Icons.Rounded.Bookmark, contentDescription = null, tint = CyanTurbo, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(10.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(bm.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
-                            Text(bm.url, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .width(3.5.dp)
+                                .height(16.dp)
+                                .rotate(14f)
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(Color(0xFFFFC107))
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "Most Visited",
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontStyle = FontStyle.Italic,
+                            color = textColor
+                        )
+                    }
+                    Box {
+                        IconButton(onClick = { showMostVisitedMenu = true }, modifier = Modifier.size(32.dp)) {
+                            Icon(Icons.Rounded.MoreVert, contentDescription = "More", tint = mutedColor)
                         }
-                        IconButton(onClick = { onDeleteBookmark(bm.id) }, modifier = Modifier.size(30.dp)) {
-                            Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete bookmark", tint = TextSecondary)
+                        DropdownMenu(
+                            expanded = showMostVisitedMenu,
+                            onDismissRequest = { showMostVisitedMenu = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("View all history") },
+                                onClick = { showMostVisitedMenu = false; onOpenHistoryDialog() }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Clear history") },
+                                onClick = { showMostVisitedMenu = false; onClearHistory() }
+                            )
                         }
                     }
+                }
+            }
+
+            if (historyItems.isEmpty()) {
+                item {
+                    Text(
+                        "Sites you visit will appear here for quick access past redirects.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = mutedColor,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp)
+                    )
+                }
+            } else {
+                val recent = historyItems.take(6)
+                items(recent, key = { it.id }) { entry ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onOpenUrl(entry.url) }
+                            .padding(horizontal = 4.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val badgeLetter = entry.domain.take(2).replaceFirstChar { it.uppercase() }
+                        Box(
+                            modifier = Modifier
+                                .size(24.dp)
+                                .clip(CircleShape)
+                                .border(1.dp, palette.outline, CircleShape)
+                                .background(palette.card),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(badgeLetter, fontSize = 9.sp, fontWeight = FontWeight.Bold, color = textColor)
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Text(
+                            text = entry.title.ifBlank { entry.url },
+                            fontSize = 14.sp,
+                            color = textColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    HorizontalDivider(color = palette.divider.copy(alpha = 0.6f))
+                }
+            }
+        } else {
+            item {
+                Surface(
+                    color = palette.incognitoCard,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth().padding(top = 12.dp)
+                ) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("You're in Incognito Mode", style = MaterialTheme.typography.titleMedium, color = Color.White)
+                        Text(
+                            "History, form data, and cache are cleared automatically when you close this tab.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color.White.copy(alpha = 0.72f)
+                        )
+                    }
+                }
+            }
+        }
+
+        // Centered "Manage Cards" Pill Button (Screenshot #1!)
+        item {
+            Spacer(Modifier.height(10.dp))
+            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(20.dp))
+                        .clickable { onOpenManageCards() }
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Rounded.Tune, contentDescription = null, tint = textColor.copy(alpha = 0.85f), modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Manage Cards", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = textColor.copy(alpha = 0.85f))
                 }
             }
         }
