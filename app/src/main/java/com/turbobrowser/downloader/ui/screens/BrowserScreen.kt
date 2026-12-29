@@ -173,6 +173,8 @@ fun BrowserScreen(
     speedDialItems: List<SpeedDialEntity>,
     bookmarks: List<BookmarkEntity>,
     historyItems: List<HistoryEntity>,
+    searchHistoryItems: List<SearchHistoryEntity>,
+    searchEngineName: String,
     downloads: List<DownloadWithSegments>,
     refreshMode: RefreshModeState?,
     desktopUserAgent: Boolean,
@@ -200,6 +202,8 @@ fun BrowserScreen(
     onDeleteBookmark: (Long) -> Unit,
     onDeleteHistoryEntry: (Long) -> Unit,
     onClearAllHistory: () -> Unit,
+    onDeleteSearchHistoryEntry: (Long) -> Unit,
+    onClearSearchHistory: () -> Unit,
     onAddSpeedDial: (title: String, url: String, colorHex: Long) -> Unit,
     onUpdateSpeedDial: (SpeedDialEntity, String, String, Long) -> Unit,
     onDeleteSpeedDial: (Long) -> Unit,
@@ -210,9 +214,11 @@ fun BrowserScreen(
     onDownloadIntercepted: (url: String, ua: String?, disposition: String?, mimeType: String?, length: Long, pageUrl: String?) -> Unit,
     onCancelRefreshMode: () -> Unit,
     onJumpToDownloads: () -> Unit,
-    onOpenSettings: () -> Unit
+    onOpenSettings: () -> Unit,
+    onRequestExit: () -> Unit
 ) {
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
     val palette = LocalTurboPalette.current
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
     val activeTab = tabs.firstOrNull { it.id == activeTabId } ?: tabs.first()
@@ -222,6 +228,8 @@ fun BrowserScreen(
     var addressText by remember(activeTab.id, activeTab.url) {
         mutableStateOf(if (isHome) "" else activeTab.url)
     }
+    var isAddressFocused by remember { mutableStateOf(false) }
+    var lastBackPressMs by remember { mutableLongStateOf(0L) }
     var showTabSwitcher by remember { mutableStateOf(false) }
     var showMenuDrawer by remember { mutableStateOf(false) }
     var showBookmarksDialog by remember { mutableStateOf(false) }
@@ -231,6 +239,19 @@ fun BrowserScreen(
     var editingSpeedDial by remember { mutableStateOf<SpeedDialEntity?>(null) }
     var showAddSpeedDial by remember { mutableStateOf(false) }
     var showManageCardsDialog by remember { mutableStateOf(false) }
+
+    val urlSuggestions = remember(isAddressFocused, addressText, searchHistoryItems, historyItems, bookmarks, speedDialItems, searchEngineName) {
+        if (!isAddressFocused) emptyList()
+        else UrlSuggestionEngine.buildSuggestions(
+            rawQuery = addressText,
+            searchHistory = searchHistoryItems,
+            browsingHistory = historyItems,
+            bookmarks = bookmarks,
+            speedDial = speedDialItems,
+            searchEngineName = searchEngineName,
+            maxResults = 10
+        )
+    }
 
     val adBlockState by rememberUpdatedState(adBlockEnabled)
     val redirectGuardState by rememberUpdatedState(redirectGuardEnabled)
