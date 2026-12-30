@@ -50,6 +50,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import com.turbobrowser.downloader.BuildConfig
+import com.turbobrowser.downloader.ads.AdMobConfig
+import com.turbobrowser.downloader.ads.StartupAdFormat
 import com.turbobrowser.downloader.browser.NewsLanguage
 import com.turbobrowser.downloader.data.preferences.AppSettings
 import com.turbobrowser.downloader.data.preferences.SearchEngine
@@ -83,17 +86,18 @@ fun SettingsScreen(
     onSelectPresetFolder: (label: String) -> Unit,
     onNewsEnabledChange: (Boolean) -> Unit,
     onNewsLanguageChange: (NewsLanguage) -> Unit,
-    onSaveStartupAdConfig: (enabled: Boolean, clientId: String, slotId: String, pageUrl: String) -> Unit,
-    onPreviewStartupAd: () -> Unit,
+    onSaveAdMobConfig: (enabled: Boolean, useTestAds: Boolean, format: StartupAdFormat, adUnitId: String) -> Unit,
+    onPreviewAdMob: (enabled: Boolean, useTestAds: Boolean, format: StartupAdFormat, adUnitId: String) -> Unit,
     isBatteryOptimizationIgnored: Boolean,
     onRequestBatteryOptimization: () -> Unit,
     onOpenIncognitoTab: () -> Unit
 ) {
     var customDomainInput by remember { mutableStateOf("") }
     var adEnabledDraft by remember(settings.startupAdEnabled) { mutableStateOf(settings.startupAdEnabled) }
-    var adClientDraft by remember(settings.adSenseClientId) { mutableStateOf(settings.adSenseClientId) }
-    var adSlotDraft by remember(settings.adSenseSlotId) { mutableStateOf(settings.adSenseSlotId) }
-    var adPageUrlDraft by remember(settings.startupAdPageUrl) { mutableStateOf(settings.startupAdPageUrl) }
+    var adTestModeDraft by remember(settings.adMobUseTestAds) { mutableStateOf(settings.adMobUseTestAds) }
+    var adFormatDraft by remember(settings.adMobFormat) { mutableStateOf(settings.adMobFormat) }
+    var adUnitIdDraft by remember(settings.adMobAdUnitId) { mutableStateOf(settings.adMobAdUnitId) }
+    val unitIdHint = AdMobConfig.validationHint(adUnitIdDraft)
 
     Column(
         modifier = Modifier
@@ -205,41 +209,56 @@ fun SettingsScreen(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
                     shape = RoundedCornerShape(16.dp)
                 ) {
+                    val isSampleManifestApp = AdMobConfig.isSampleAppId(BuildConfig.ADMOB_APP_ID)
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Rounded.Campaign, contentDescription = null, tint = Color(0xFFF59E0B), modifier = Modifier.size(18.dp))
+                            Icon(Icons.Rounded.Campaign, contentDescription = null, tint = EmeraldDone, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Startup Ad (AdSense — On Hold)", style = MaterialTheme.typography.titleMedium, color = Color(0xFFF59E0B))
+                            Text("Startup Ad (Google AdMob)", style = MaterialTheme.typography.titleMedium, color = EmeraldDone)
                         }
                         SettingsSwitchRow(
-                            title = "Show Once on Browser Launch",
-                            subtitle = "Leave off until your AdSense account is verified. Shows an instant Close button when active.",
+                            title = "Show AdMob Ad on Browser Launch",
+                            subtitle = "Shows once per launch using the native Google Mobile Ads SDK (no blank WebView popup).",
                             checked = adEnabledDraft,
                             onCheckedChange = { adEnabledDraft = it }
                         )
-                        OutlinedTextField(
-                            value = adClientDraft,
-                            onValueChange = { adClientDraft = it },
-                            label = { Text("Publisher ID (ca-pub-...)") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
+                        Text("Ad Format", style = MaterialTheme.typography.titleMedium)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            StartupAdFormat.entries.forEach { format ->
+                                FilterChip(
+                                    selected = adFormatDraft == format,
+                                    onClick = { adFormatDraft = format },
+                                    label = { Text(format.label) }
+                                )
+                            }
+                        }
+                        SettingsSwitchRow(
+                            title = "Use Google Test Ads (Safe Mode)",
+                            subtitle = "Recommended while testing. Always fills a real 'Test Ad' with zero risk to your AdMob account.",
+                            checked = adTestModeDraft,
+                            onCheckedChange = { adTestModeDraft = it }
                         )
                         OutlinedTextField(
-                            value = adSlotDraft,
-                            onValueChange = { adSlotDraft = it },
-                            label = { Text("Ad Slot ID (numbers)") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        OutlinedTextField(
-                            value = adPageUrlDraft,
-                            onValueChange = { adPageUrlDraft = it },
-                            label = { Text("Optional Hosted Ad Page URL (https://...)") },
+                            value = adUnitIdDraft,
+                            onValueChange = { adUnitIdDraft = it },
+                            label = { Text("AdMob Ad Unit ID (ca-app-pub-.../...)") },
+                            supportingText = unitIdHint?.let { hint ->
+                                { Text(hint, color = Color(0xFFF59E0B)) }
+                            },
+                            isError = unitIdHint != null && !adTestModeDraft,
+                            enabled = !adTestModeDraft,
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
                         Text(
-                            text = "Note: If you enter a Hosted Ad Page URL, it loads directly; otherwise your AdSense IDs are used. For native Android apps, Google AdMob (ca-app-pub-...) is officially supported instead of web AdSense JS.",
+                            text = if (isSampleManifestApp) {
+                                "App ID in APK: ${BuildConfig.ADMOB_APP_ID} (Google Test App ID). Share your real AdMob App ID (ca-app-pub-...~...) when ready to switch live."
+                            } else {
+                                "App ID in APK: ${BuildConfig.ADMOB_APP_ID} (Live)"
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -249,7 +268,7 @@ fun SettingsScreen(
                         ) {
                             Button(
                                 onClick = {
-                                    onSaveStartupAdConfig(adEnabledDraft, adClientDraft, adSlotDraft, adPageUrlDraft)
+                                    onSaveAdMobConfig(adEnabledDraft, adTestModeDraft, adFormatDraft, adUnitIdDraft)
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = CyanTurbo),
                                 modifier = Modifier.weight(1f)
@@ -257,8 +276,10 @@ fun SettingsScreen(
                                 Text("Save Ad Settings", color = Color.White)
                             }
                             OutlinedButton(
-                                onClick = onPreviewStartupAd,
-                                enabled = settings.hasStartupAdConfig
+                                onClick = {
+                                    onPreviewAdMob(adEnabledDraft, adTestModeDraft, adFormatDraft, adUnitIdDraft)
+                                },
+                                enabled = adTestModeDraft || AdMobConfig.isValidUnitId(adUnitIdDraft)
                             ) {
                                 Text("Preview")
                             }

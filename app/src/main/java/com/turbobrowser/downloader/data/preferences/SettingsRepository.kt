@@ -7,6 +7,8 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.turbobrowser.downloader.ads.AdMobConfig
+import com.turbobrowser.downloader.ads.StartupAdFormat
 import com.turbobrowser.downloader.browser.DesktopModePolicy
 import com.turbobrowser.downloader.browser.NewsLanguage
 import kotlinx.coroutines.flow.Flow
@@ -42,12 +44,18 @@ data class AppSettings(
     val newsEnabled: Boolean = true,
     val newsLanguage: NewsLanguage = NewsLanguage.ENGLISH,
     val startupAdEnabled: Boolean = false,
+    val adMobUseTestAds: Boolean = true,
+    val adMobFormat: StartupAdFormat = StartupAdFormat.INTERSTITIAL,
+    val adMobAdUnitId: String = "",
     val adSenseClientId: String = "",
     val adSenseSlotId: String = "",
     val startupAdPageUrl: String = ""
 ) {
+    val resolvedAdMobUnitId: String
+        get() = AdMobConfig.resolveUnitId(adMobAdUnitId, adMobFormat, adMobUseTestAds)
+
     val hasStartupAdConfig: Boolean
-        get() = startupAdPageUrl.isNotBlank() || (adSenseClientId.isNotBlank() && adSenseSlotId.isNotBlank())
+        get() = adMobUseTestAds || AdMobConfig.isValidUnitId(adMobAdUnitId)
 }
 
 class SettingsRepository(private val context: Context) {
@@ -73,6 +81,9 @@ class SettingsRepository(private val context: Context) {
         val NEWS_ENABLED = booleanPreferencesKey("news_enabled")
         val NEWS_LANGUAGE = stringPreferencesKey("news_language")
         val STARTUP_AD_ENABLED = booleanPreferencesKey("startup_ad_enabled")
+        val ADMOB_USE_TEST_ADS = booleanPreferencesKey("admob_use_test_ads")
+        val ADMOB_FORMAT = stringPreferencesKey("admob_format")
+        val ADMOB_AD_UNIT_ID = stringPreferencesKey("admob_ad_unit_id")
         val ADSENSE_CLIENT_ID = stringPreferencesKey("adsense_client_id")
         val ADSENSE_SLOT_ID = stringPreferencesKey("adsense_slot_id")
         val STARTUP_AD_PAGE_URL = stringPreferencesKey("startup_ad_page_url")
@@ -83,6 +94,7 @@ class SettingsRepository(private val context: Context) {
         val engine = runCatching { SearchEngine.valueOf(engineName) }.getOrDefault(SearchEngine.GOOGLE)
         val langName = prefs[Keys.NEWS_LANGUAGE] ?: NewsLanguage.ENGLISH.name
         val newsLang = runCatching { NewsLanguage.valueOf(langName) }.getOrDefault(NewsLanguage.ENGLISH)
+        val adFormat = StartupAdFormat.fromStored(prefs[Keys.ADMOB_FORMAT])
         AppSettings(
             defaultConnections = (prefs[Keys.DEFAULT_CONNECTIONS] ?: 16).coerceIn(1, 32),
             maxConcurrentDownloads = (prefs[Keys.MAX_CONCURRENT] ?: 3).coerceIn(1, 6),
@@ -104,6 +116,9 @@ class SettingsRepository(private val context: Context) {
             newsEnabled = prefs[Keys.NEWS_ENABLED] ?: true,
             newsLanguage = newsLang,
             startupAdEnabled = prefs[Keys.STARTUP_AD_ENABLED] ?: false,
+            adMobUseTestAds = prefs[Keys.ADMOB_USE_TEST_ADS] ?: true,
+            adMobFormat = adFormat,
+            adMobAdUnitId = prefs[Keys.ADMOB_AD_UNIT_ID].orEmpty(),
             adSenseClientId = prefs[Keys.ADSENSE_CLIENT_ID].orEmpty(),
             adSenseSlotId = prefs[Keys.ADSENSE_SLOT_ID].orEmpty(),
             startupAdPageUrl = prefs[Keys.STARTUP_AD_PAGE_URL].orEmpty()
@@ -213,6 +228,20 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setNewsLanguage(language: NewsLanguage) {
         context.dataStore.edit { it[Keys.NEWS_LANGUAGE] = language.name }
+    }
+
+    suspend fun setAdMobConfig(
+        enabled: Boolean,
+        useTestAds: Boolean,
+        format: StartupAdFormat,
+        adUnitId: String
+    ) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.STARTUP_AD_ENABLED] = enabled
+            prefs[Keys.ADMOB_USE_TEST_ADS] = useTestAds
+            prefs[Keys.ADMOB_FORMAT] = format.name
+            prefs[Keys.ADMOB_AD_UNIT_ID] = adUnitId.trim()
+        }
     }
 
     suspend fun setStartupAdConfig(

@@ -47,6 +47,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.turbobrowser.downloader.ads.AdMobManager
+import com.turbobrowser.downloader.ads.StartupAdFormat
 import com.turbobrowser.downloader.data.model.DownloadStatus
 import com.turbobrowser.downloader.data.model.DownloadWithSegments
 import com.turbobrowser.downloader.engine.RefreshValidationResult
@@ -122,7 +124,7 @@ class MainActivity : ComponentActivity() {
                 val newsArticles by viewModel.newsArticles.collectAsStateWithLifecycle()
                 val newsLoading by viewModel.newsLoading.collectAsStateWithLifecycle()
                 val newsError by viewModel.newsError.collectAsStateWithLifecycle()
-                val showStartupAd by viewModel.showStartupAd.collectAsStateWithLifecycle()
+                val startupAdRequest by viewModel.startupAdRequest.collectAsStateWithLifecycle()
                 val lastClosedTab by viewModel.lastClosedTab.collectAsStateWithLifecycle()
                 val pendingExpiredPrompt by viewModel.pendingExpiredPrompt.collectAsStateWithLifecycle()
 
@@ -331,8 +333,8 @@ class MainActivity : ComponentActivity() {
                                 onSelectPresetFolder = { label -> viewModel.setDownloadFolder(null, label) },
                                 onNewsEnabledChange = viewModel::setNewsEnabled,
                                 onNewsLanguageChange = viewModel::setNewsLanguage,
-                                onSaveStartupAdConfig = viewModel::setStartupAdConfig,
-                                onPreviewStartupAd = viewModel::previewStartupAd,
+                                onSaveAdMobConfig = viewModel::setAdMobConfig,
+                                onPreviewAdMob = viewModel::previewAdMob,
                                 isBatteryOptimizationIgnored = batteryOptIgnoredState.value,
                                 onRequestBatteryOptimization = { requestIgnoreBatteryOptimizations() },
                                 onOpenIncognitoTab = viewModel::openIncognitoTab
@@ -409,14 +411,26 @@ class MainActivity : ComponentActivity() {
                     )
                 }
 
-                if (showStartupAd && settings.hasStartupAdConfig) {
-                    StartupAdDialog(
-                        clientId = settings.adSenseClientId,
-                        slotId = settings.adSenseSlotId,
-                        pageUrl = settings.startupAdPageUrl,
-                        onDismiss = viewModel::dismissStartupAd,
-                        onOpenUrlInBrowser = viewModel::openExternalUrl
-                    )
+                startupAdRequest?.let { adReq ->
+                    if (adReq.format == StartupAdFormat.BANNER_CARD) {
+                        StartupAdDialog(
+                            adUnitId = adReq.adUnitId,
+                            onDismiss = viewModel::dismissStartupAd
+                        )
+                    } else {
+                        LaunchedEffect(adReq.id) {
+                            if (adReq.isPreview) {
+                                viewModel.showToast("Loading AdMob ${adReq.format.label} ad…")
+                            }
+                            AdMobManager.loadAndShowFullScreen(
+                                activity = this@MainActivity,
+                                format = adReq.format,
+                                adUnitId = adReq.adUnitId,
+                                onError = { msg -> viewModel.showToast(msg) },
+                                onComplete = { viewModel.dismissStartupAd() }
+                            )
+                        }
+                    }
                 }
 
                 pendingExpiredPrompt?.let { expiredPrompt ->

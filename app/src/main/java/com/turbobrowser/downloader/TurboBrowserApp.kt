@@ -1,6 +1,7 @@
 package com.turbobrowser.downloader
 
 import android.app.Application
+import com.turbobrowser.downloader.ads.AdMobManager
 import com.turbobrowser.downloader.data.db.AppDatabase
 import com.turbobrowser.downloader.data.preferences.SettingsRepository
 import com.turbobrowser.downloader.engine.DownloadCoordinator
@@ -21,6 +22,7 @@ class TurboBrowserApp : Application() {
     override fun onCreate() {
         super.onCreate()
         DownloadService.createNotificationChannels(this)
+        AdMobManager.initialize(this)
         database = AppDatabase.getInstance(this)
         settingsRepository = SettingsRepository(this)
         coordinator = DownloadCoordinator(

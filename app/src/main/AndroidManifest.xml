@@ -22,6 +22,11 @@
         android:theme="@style/Theme.TurboBrowser"
         android:usesCleartextTraffic="true">
 
+        <!-- Google AdMob App ID (defaults to Google's official sample App ID; override via -PADMOB_APP_ID=...) -->
+        <meta-data
+            android:name="com.google.android.gms.ads.APPLICATION_ID"
+            android:value="${admobAppId}" />
+
         <activity
             android:name=".MainActivity"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|uiMode|keyboard|keyboardHidden|navigation"

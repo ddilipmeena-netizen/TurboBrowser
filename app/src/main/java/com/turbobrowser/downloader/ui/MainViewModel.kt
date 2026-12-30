@@ -6,6 +6,8 @@ import android.webkit.CookieManager
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.turbobrowser.downloader.TurboBrowserApp
+import com.turbobrowser.downloader.ads.AdMobConfig
+import com.turbobrowser.downloader.ads.StartupAdFormat
 import com.turbobrowser.downloader.browser.GoogleSuggestClient
 import com.turbobrowser.downloader.browser.NewsArticle
 import com.turbobrowser.downloader.browser.NewsFeedClient
@@ -112,6 +114,13 @@ data class ExpiredLinkPrompt(
     val isHardExpiry: Boolean
 )
 
+data class StartupAdRequest(
+    val id: Long = System.nanoTime(),
+    val format: StartupAdFormat,
+    val adUnitId: String,
+    val isPreview: Boolean = false
+)
+
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as TurboBrowserApp
     val coordinator = app.coordinator
@@ -179,8 +188,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _newsError = MutableStateFlow<String?>(null)
     val newsError: StateFlow<String?> = _newsError.asStateFlow()
 
-    private val _showStartupAd = MutableStateFlow(false)
-    val showStartupAd: StateFlow<Boolean> = _showStartupAd.asStateFlow()
+    private val _startupAdRequest = MutableStateFlow<StartupAdRequest?>(null)
+    val startupAdRequest: StateFlow<StartupAdRequest?> = _startupAdRequest.asStateFlow()
 
     private val _selectedTab = MutableStateFlow(MainTab.BROWSER)
     val selectedTab: StateFlow<MainTab> = _selectedTab.asStateFlow()
@@ -245,7 +254,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             if (!startupAdChecked && initial.startupAdEnabled && initial.hasStartupAdConfig) {
                 startupAdChecked = true
-                _showStartupAd.value = true
+                _startupAdRequest.value = StartupAdRequest(
+                    format = initial.adMobFormat,
+                    adUnitId = initial.resolvedAdMobUnitId,
+                    isPreview = false
+                )
             }
         }
         viewModelScope.launch {
@@ -317,7 +330,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         downloads.value.firstOrNull { it.task.id == taskId }
 
     fun dismissStartupAd() {
-        _showStartupAd.value = false
+        _startupAdRequest.value = null
     }
 
     fun onAddressQueryChanged(query: String, isIncognito: Boolean) {
@@ -1046,23 +1059,41 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         loadNews(language, force = true)
         _uiMessages.emit("News language: ${language.label}")
     }
-    fun setStartupAdConfig(
+    fun setAdMobConfig(
         enabled: Boolean,
-        clientId: String,
-        slotId: String,
-        pageUrl: String
+        useTestAds: Boolean,
+        format: StartupAdFormat,
+        adUnitId: String
     ) = viewModelScope.launch {
-        settingsRepo.setStartupAdConfig(enabled, clientId, slotId, pageUrl)
-        _uiMessages.emit("Startup ad settings saved")
-    }
-    fun previewStartupAd() {
-        if (settings.value.hasStartupAdConfig) {
-            _showStartupAd.value = true
-        } else {
-            viewModelScope.launch {
-                _uiMessages.emit("Enter your AdSense IDs or Ad Page URL first")
-            }
+        val trimmedUnitId = adUnitId.trim()
+        settingsRepo.setAdMobConfig(enabled, useTestAds, format, trimmedUnitId)
+        val msg = when {
+            !useTestAds && !AdMobConfig.isValidUnitId(trimmedUnitId) ->
+                "Saved (enter a valid AdMob Unit ID or enable Test Ads)"
+            useTestAds -> "AdMob settings saved (Test Ads active)"
+            else -> "AdMob settings saved (${format.label})"
         }
+        _uiMessages.emit(msg)
+    }
+
+    fun previewAdMob(
+        enabled: Boolean,
+        useTestAds: Boolean,
+        format: StartupAdFormat,
+        adUnitId: String
+    ) = viewModelScope.launch {
+        val trimmedUnitId = adUnitId.trim()
+        settingsRepo.setAdMobConfig(enabled, useTestAds, format, trimmedUnitId)
+        if (!useTestAds && !AdMobConfig.isValidUnitId(trimmedUnitId)) {
+            _uiMessages.emit("Enable Google Test Ads or enter a valid AdMob Unit ID first")
+            return@launch
+        }
+        val resolvedUnitId = AdMobConfig.resolveUnitId(trimmedUnitId, format, useTestAds)
+        _startupAdRequest.value = StartupAdRequest(
+            format = format,
+            adUnitId = resolvedUnitId,
+            isPreview = true
+        )
     }
 
     companion object {

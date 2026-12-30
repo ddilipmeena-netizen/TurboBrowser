@@ -16,6 +16,13 @@ android {
         versionCode = 1
         versionName = "1.0.0"
 
+        val admobAppId = (project.findProperty("ADMOB_APP_ID") as? String)
+            ?.trim()
+            ?.takeIf { it.isNotBlank() }
+            ?: "ca-app-pub-3940256099942544~3347511713"
+        manifestPlaceholders["admobAppId"] = admobAppId
+        buildConfigField("String", "ADMOB_APP_ID", "\"$admobAppId\"")
+
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
             useSupportLibrary = true
@@ -72,6 +79,7 @@ dependencies {
     implementation(libs.androidx.navigation.compose)
     implementation(libs.androidx.datastore.preferences)
     implementation(libs.androidx.webkit)
+    implementation(libs.play.services.ads)
 
     implementation(libs.androidx.room.runtime)
     implementation(libs.androidx.room.ktx)
