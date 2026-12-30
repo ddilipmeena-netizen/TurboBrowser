@@ -66,4 +66,12 @@ class AdMobConfigTest {
         assertEquals(StartupAdFormat.BANNER_CARD, StartupAdFormat.fromStored("banner_card"))
         assertEquals(StartupAdFormat.INTERSTITIAL, StartupAdFormat.fromStored("UNKNOWN"))
     }
+
+    @Test
+    fun verifiesConfiguredLiveIds() {
+        assertTrue(AdMobConfig.isValidAppId(AdMobConfig.DEFAULT_LIVE_APP_ID))
+        assertTrue(AdMobConfig.isValidUnitId(AdMobConfig.DEFAULT_LIVE_AD_UNIT_ID))
+        assertFalse(AdMobConfig.isSampleAppId(AdMobConfig.DEFAULT_LIVE_APP_ID))
+        assertFalse(AdMobConfig.isSampleUnitId(AdMobConfig.DEFAULT_LIVE_AD_UNIT_ID))
+    }
 }

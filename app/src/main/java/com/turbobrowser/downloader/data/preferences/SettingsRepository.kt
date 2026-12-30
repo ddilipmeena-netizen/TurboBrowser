@@ -46,7 +46,7 @@ data class AppSettings(
     val startupAdEnabled: Boolean = false,
     val adMobUseTestAds: Boolean = true,
     val adMobFormat: StartupAdFormat = StartupAdFormat.INTERSTITIAL,
-    val adMobAdUnitId: String = "",
+    val adMobAdUnitId: String = AdMobConfig.DEFAULT_LIVE_AD_UNIT_ID,
     val adSenseClientId: String = "",
     val adSenseSlotId: String = "",
     val startupAdPageUrl: String = ""
@@ -118,7 +118,8 @@ class SettingsRepository(private val context: Context) {
             startupAdEnabled = prefs[Keys.STARTUP_AD_ENABLED] ?: false,
             adMobUseTestAds = prefs[Keys.ADMOB_USE_TEST_ADS] ?: true,
             adMobFormat = adFormat,
-            adMobAdUnitId = prefs[Keys.ADMOB_AD_UNIT_ID].orEmpty(),
+            adMobAdUnitId = prefs[Keys.ADMOB_AD_UNIT_ID]?.takeIf { it.isNotBlank() }
+                ?: AdMobConfig.DEFAULT_LIVE_AD_UNIT_ID,
             adSenseClientId = prefs[Keys.ADSENSE_CLIENT_ID].orEmpty(),
             adSenseSlotId = prefs[Keys.ADSENSE_SLOT_ID].orEmpty(),
             startupAdPageUrl = prefs[Keys.STARTUP_AD_PAGE_URL].orEmpty()

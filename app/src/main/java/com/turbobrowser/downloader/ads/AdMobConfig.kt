@@ -22,6 +22,9 @@ object AdMobConfig {
     const val SAMPLE_APP_OPEN_ID = "ca-app-pub-3940256099942544/9257395921"
     const val SAMPLE_BANNER_ID = "ca-app-pub-3940256099942544/6300978111"
 
+    const val DEFAULT_LIVE_APP_ID = "ca-app-pub-8612204889921958~5819149218"
+    const val DEFAULT_LIVE_AD_UNIT_ID = "ca-app-pub-8612204889921958/4314495858"
+
     private val APP_ID_REGEX = Regex("^ca-app-pub-\\d{16}~\\d{10}$")
     private val UNIT_ID_REGEX = Regex("^ca-app-pub-\\d{16}/\\d{10}$")
 

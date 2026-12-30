@@ -19,7 +19,7 @@ android {
         val admobAppId = (project.findProperty("ADMOB_APP_ID") as? String)
             ?.trim()
             ?.takeIf { it.isNotBlank() }
-            ?: "ca-app-pub-3940256099942544~3347511713"
+            ?: "ca-app-pub-8612204889921958~5819149218"
         manifestPlaceholders["admobAppId"] = admobAppId
         buildConfigField("String", "ADMOB_APP_ID", "\"$admobAppId\"")
 
