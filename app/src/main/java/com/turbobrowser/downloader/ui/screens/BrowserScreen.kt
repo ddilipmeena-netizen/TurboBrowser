@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.net.http.SslError
 import android.os.Handler
 import android.os.Looper
 import android.os.Message
@@ -12,12 +13,15 @@ import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.RenderProcessGoneDetail
+import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -93,6 +97,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -105,6 +110,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -161,6 +167,7 @@ import com.turbobrowser.downloader.ui.theme.AmberExpired
 import com.turbobrowser.downloader.ui.theme.CoralError
 import com.turbobrowser.downloader.ui.theme.EmeraldDone
 import com.turbobrowser.downloader.ui.theme.LocalTurboPalette
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.SharedFlow
 import java.io.ByteArrayInputStream
 import java.util.concurrent.ConcurrentHashMap
@@ -313,10 +320,18 @@ fun BrowserScreen(
     val desktopModeDomainsState by rememberUpdatedState(desktopModeDomains)
 
     val webViews = remember { mutableStateMapOf<String, WebView>() }
+    val swipeLayouts = remember { mutableStateMapOf<String, SwipeRefreshLayout>() }
     val webViewIncognitoFlags = remember { mutableStateMapOf<String, Boolean>() }
     val pageVisualReady = remember { mutableStateMapOf<String, Boolean>() }
+    val keepVisibleOnReload = remember { ConcurrentHashMap<String, Boolean>() }
     val tabPreviews = remember { mutableStateMapOf<String, Bitmap>() }
     val tabLastUrls = remember { ConcurrentHashMap<String, String>() }
+
+    fun stopSwipeSpinner(id: String) {
+        mainHandler.post {
+            swipeLayouts[id]?.isRefreshing = false
+        }
+    }
 
     val expiredDownloads = remember(downloads) { downloads.filter { it.task.status == DownloadStatus.EXPIRED } }
     val activeDownloadsCount = remember(downloads) { downloads.count { it.task.status.isActive } }
@@ -390,9 +405,18 @@ fun BrowserScreen(
     }
 
     fun destroyWebView(id: String) {
+        val sr = swipeLayouts.remove(id)
+        if (sr != null) {
+            runCatching {
+                sr.isRefreshing = false
+                sr.removeAllViews()
+                (sr.parent as? ViewGroup)?.removeView(sr)
+            }
+        }
         val wv = webViews.remove(id) ?: return
         val wasIncognito = webViewIncognitoFlags.remove(id) == true
         pageVisualReady.remove(id)
+        keepVisibleOnReload.remove(id)
         tabLastUrls.remove(id)
         tabPreviews.remove(id)?.let { old ->
             if (!old.isRecycled) old.recycle()
@@ -404,7 +428,47 @@ fun BrowserScreen(
                 wv.clearCache(true)
             }
         }
-        runCatching { wv.destroy() }
+        runCatching {
+            (wv.parent as? ViewGroup)?.removeView(wv)
+            wv.destroy()
+        }
+    }
+
+    fun safeReloadTab(tabId: String, showOverlay: Boolean = false) {
+        val wv = webViews[tabId] ?: run {
+            stopSwipeSpinner(tabId)
+            return
+        }
+        val fallbackUrl = tabLastUrls[tabId] ?: tabs.firstOrNull { it.id == tabId }?.url
+        if (showOverlay) {
+            keepVisibleOnReload.remove(tabId)
+            pageVisualReady[tabId] = false
+        } else {
+            keepVisibleOnReload[tabId] = true
+            pageVisualReady[tabId] = true
+        }
+        onUpdateTabMeta(tabId, null, null, true, 12, false)
+        // Stop any stalled load before reloading to prevent WebView hanging at 99%
+        runCatching { wv.stopLoading() }
+        val currentUrl = wv.url
+        if (!currentUrl.isNullOrBlank() && currentUrl != "about:blank") {
+            wv.reload()
+        } else if (!fallbackUrl.isNullOrBlank() && fallbackUrl != BrowserTab.HOME_URL) {
+            wv.loadUrl(fallbackUrl)
+        } else {
+            pageVisualReady[tabId] = true
+            keepVisibleOnReload.remove(tabId)
+            stopSwipeSpinner(tabId)
+            onUpdateTabMeta(tabId, null, null, false, 100, false)
+        }
+        // Safety cap: never leave the pull-to-refresh spinner spinning forever
+        mainHandler.postDelayed({
+            if (swipeLayouts[tabId]?.isRefreshing == true) {
+                swipeLayouts[tabId]?.isRefreshing = false
+                pageVisualReady[tabId] = true
+                keepVisibleOnReload.remove(tabId)
+            }
+        }, 5500L)
     }
 
     fun getOrCreateWebView(tab: BrowserTab): WebView {
@@ -522,16 +586,26 @@ fun BrowserScreen(
                     }
 
                     override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-                        if (!url.isNullOrBlank()) {
-                            tabLastUrls[tab.id] = url
+                        if (url.isNullOrBlank() || url == "about:blank") return
+                        val prevUrl = tabLastUrls[tab.id]
+                        tabLastUrls[tab.id] = url
+                        val isSameUrlLateStart = prevUrl == url && (view?.progress ?: 0) >= 85
+                        val keepVisible = keepVisibleOnReload[tab.id] == true
+                        if (keepVisible || isSameUrlLateStart) {
+                            pageVisualReady[tab.id] = true
+                        } else {
+                            pageVisualReady[tab.id] = false
                         }
-                        pageVisualReady[tab.id] = false
-                        onUpdateTabMeta(tab.id, url, null, true, 10, true)
+                        if (!isSameUrlLateStart) {
+                            onUpdateTabMeta(tab.id, url, null, true, 12, prevUrl != url)
+                        }
                     }
 
                     override fun onPageCommitVisible(view: WebView?, url: String?) {
                         super.onPageCommitVisible(view, url)
                         pageVisualReady[tab.id] = true
+                        keepVisibleOnReload.remove(tab.id)
+                        stopSwipeSpinner(tab.id)
                     }
 
                     override fun onPageFinished(view: WebView?, url: String?) {
@@ -539,6 +613,8 @@ fun BrowserScreen(
                             tabLastUrls[tab.id] = url
                         }
                         pageVisualReady[tab.id] = true
+                        keepVisibleOnReload.remove(tab.id)
+                        stopSwipeSpinner(tab.id)
                         runCatching { CookieManager.getInstance().flush() }
                         onUpdateTabMeta(tab.id, url, view?.title, false, 100, false)
                         if (adBlockState && !RedirectGuard.isTrustedDownloadHost(url)) {
@@ -548,6 +624,32 @@ fun BrowserScreen(
                             view?.evaluateJavascript(RedirectGuard.POPUP_AND_REDIRECT_GUARD_JS, null)
                         }
                         view?.postDelayed({ captureWebViewPreview(tab.id, view) }, 250L)
+                    }
+
+                    override fun onReceivedError(
+                        view: WebView?,
+                        request: WebResourceRequest?,
+                        error: WebResourceError?
+                    ) {
+                        super.onReceivedError(view, request, error)
+                        if (request?.isForMainFrame == true) {
+                            pageVisualReady[tab.id] = true
+                            keepVisibleOnReload.remove(tab.id)
+                            stopSwipeSpinner(tab.id)
+                            onUpdateTabMeta(tab.id, null, null, false, 100, false)
+                        }
+                    }
+
+                    override fun onReceivedSslError(
+                        view: WebView?,
+                        handler: SslErrorHandler?,
+                        error: SslError?
+                    ) {
+                        pageVisualReady[tab.id] = true
+                        keepVisibleOnReload.remove(tab.id)
+                        stopSwipeSpinner(tab.id)
+                        onUpdateTabMeta(tab.id, null, null, false, 100, false)
+                        handler?.cancel()
                     }
 
                     override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
@@ -566,8 +668,12 @@ fun BrowserScreen(
                 webChromeClient = object : WebChromeClient() {
                     override fun onProgressChanged(view: WebView?, newProgress: Int) {
                         view?.url?.takeIf { it.isNotBlank() }?.let { tabLastUrls[tab.id] = it }
-                        if (newProgress >= 75) {
+                        if (newProgress >= 65) {
                             pageVisualReady[tab.id] = true
+                        }
+                        if (newProgress >= 90) {
+                            keepVisibleOnReload.remove(tab.id)
+                            stopSwipeSpinner(tab.id)
                         }
                         onUpdateTabMeta(tab.id, null, null, newProgress < 100, newProgress, false)
                     }
@@ -643,22 +749,65 @@ fun BrowserScreen(
         }
     }
 
+    fun getOrCreateSwipeContainer(tab: BrowserTab): SwipeRefreshLayout {
+        val wv = getOrCreateWebView(tab)
+        return swipeLayouts.getOrPut(tab.id) {
+            SwipeRefreshLayout(context).apply {
+                val bgColor = (if (tab.isIncognito) palette.incognitoSurface else palette.surface).toArgb()
+                setProgressBackgroundColorSchemeColor(bgColor)
+                setColorSchemeColors(
+                    (if (tab.isIncognito) palette.incognitoAccent else palette.primary).toArgb(),
+                    0xFFFF9800.toInt()
+                )
+                setOnChildScrollUpCallback { _, _ ->
+                    wv.canScrollVertically(-1) || wv.scrollY > 0
+                }
+                setOnRefreshListener {
+                    safeReloadTab(tab.id, showOverlay = false)
+                }
+                (wv.parent as? ViewGroup)?.removeView(wv)
+                addView(
+                    wv,
+                    ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+                )
+            }
+        }.also { sr ->
+            if (wv.parent !== sr) {
+                (wv.parent as? ViewGroup)?.removeView(wv)
+                sr.removeAllViews()
+                sr.addView(
+                    wv,
+                    ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+                )
+            }
+        }
+    }
+
     LaunchedEffect(desktopUserAgent, desktopModeDomains) {
         webViews.forEach { (id, wv) ->
             val tabUrl = tabLastUrls[id] ?: tabs.firstOrNull { it.id == id }?.url
             val prevUa = wv.settings.userAgentString
             applyDesktopModeForUrl(wv, tabUrl)
             if (id == activeTabId && !tabUrl.isNullOrBlank() && tabUrl != BrowserTab.HOME_URL && prevUa != wv.settings.userAgentString) {
-                pageVisualReady[id] = false
-                wv.reload()
+                safeReloadTab(id, showOverlay = false)
             }
         }
     }
 
     LaunchedEffect(nightMode, palette.background, palette.incognitoBg) {
         webViews.forEach { (id, wv) ->
-            val bg = if (webViewIncognitoFlags[id] == true) palette.incognitoBg else palette.background
+            val isInc = webViewIncognitoFlags[id] == true
+            val bg = if (isInc) palette.incognitoBg else palette.background
             wv.setBackgroundColor(bg.toArgb())
+            swipeLayouts[id]?.setProgressBackgroundColorSchemeColor(
+                (if (isInc) palette.incognitoSurface else palette.surface).toArgb()
+            )
         }
     }
 
@@ -750,6 +899,10 @@ fun BrowserScreen(
             wv.visibility = if (isBrowserVisible) View.VISIBLE else View.INVISIBLE
             wv.isEnabled = isBrowserVisible
         }
+        swipeLayouts.values.forEach { sr ->
+            sr.visibility = if (isBrowserVisible) View.VISIBLE else View.INVISIBLE
+            sr.isEnabled = isBrowserVisible
+        }
     }
 
     val activeWebView = if (!isHome) webViews[activeTab.id] else null
@@ -838,7 +991,7 @@ fun BrowserScreen(
                                     .clip(CircleShape)
                                     .clickable {
                                         onToggleAdBlock()
-                                        webViews[activeTab.id]?.reload()
+                                        safeReloadTab(activeTab.id, showOverlay = false)
                                     },
                                 contentAlignment = Alignment.Center
                             ) {
@@ -1230,6 +1383,7 @@ fun BrowserScreen(
                         Box(modifier = Modifier.fillMaxSize().background(displayedBg)) {
                             val webView = key(displayedTab.id) {
                                 val wv = getOrCreateWebView(displayedTab)
+                                val sr = getOrCreateSwipeContainer(displayedTab)
                                 LaunchedEffect(displayedTab.id, displayedTab.url) {
                                     if (wv.url.isNullOrBlank() && displayedTab.url != BrowserTab.HOME_URL) {
                                         pageVisualReady[displayedTab.id] = false
@@ -1238,14 +1392,18 @@ fun BrowserScreen(
                                 }
                                 AndroidView(
                                     factory = {
-                                        (wv.parent as? ViewGroup)?.removeView(wv)
+                                        (sr.parent as? ViewGroup)?.removeView(sr)
                                         wv.setBackgroundColor(displayedBg.toArgb())
                                         wv.visibility = if (isBrowserVisible) View.VISIBLE else View.INVISIBLE
                                         wv.isEnabled = isBrowserVisible
-                                        wv
+                                        sr.visibility = if (isBrowserVisible) View.VISIBLE else View.INVISIBLE
+                                        sr.isEnabled = isBrowserVisible
+                                        sr
                                     },
                                     update = {
-                                        it.setBackgroundColor(displayedBg.toArgb())
+                                        wv.setBackgroundColor(displayedBg.toArgb())
+                                        wv.visibility = if (isBrowserVisible) View.VISIBLE else View.INVISIBLE
+                                        wv.isEnabled = isBrowserVisible
                                         it.visibility = if (isBrowserVisible) View.VISIBLE else View.INVISIBLE
                                         it.isEnabled = isBrowserVisible
                                     },
@@ -1255,6 +1413,16 @@ fun BrowserScreen(
                             }
 
                             val showLoadingOverlay = pageVisualReady[displayedTab.id] != true
+                            // Watchdog: never trap the user behind the full-screen loading screen
+                            LaunchedEffect(displayedTab.id, showLoadingOverlay, displayedTab.progress >= 90) {
+                                if (showLoadingOverlay) {
+                                    val waitMs = if (displayedTab.progress >= 90) 350L else 4000L
+                                    delay(waitMs)
+                                    pageVisualReady[displayedTab.id] = true
+                                    keepVisibleOnReload.remove(displayedTab.id)
+                                    stopSwipeSpinner(displayedTab.id)
+                                }
+                            }
                             val displayHost = remember(displayedTab.url) {
                                 RedirectGuard.extractHost(displayedTab.url)
                                     ?: displayedTab.url.removePrefix("https://").removePrefix("http://").substringBefore('/')
@@ -1309,7 +1477,7 @@ fun BrowserScreen(
                                             overflow = TextOverflow.Ellipsis,
                                             textAlign = TextAlign.Center
                                         )
-                                        val pct = displayedTab.progress.coerceIn(5, 99)
+                                        val pct = displayedTab.progress.coerceIn(5, 100)
                                         Row(
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1497,11 +1665,11 @@ fun BrowserScreen(
                     if (!isHome) onToggleDesktopForSite(activeTab.url)
                 },
                 onRefresh = {
-                    if (!isHome) webViews[activeTab.id]?.reload()
+                    if (!isHome) safeReloadTab(activeTab.id, showOverlay = false)
                 },
                 onToggleAdBlock = {
                     onToggleAdBlock()
-                    if (!isHome) webViews[activeTab.id]?.reload()
+                    if (!isHome) safeReloadTab(activeTab.id, showOverlay = false)
                 },
                 onShare = { shareCurrentPage() },
                 onOpenSettings = onOpenSettings,
@@ -1796,7 +1964,7 @@ fun BrowserScreen(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 private fun UcHomeScreen(
     isIncognito: Boolean,
@@ -1821,6 +1989,16 @@ private fun UcHomeScreen(
     val textColor = if (isIncognito) Color.White else palette.textPrimary
     val mutedColor = if (isIncognito) Color.White.copy(alpha = 0.65f) else palette.textSecondary
     var showMostVisitedMenu by remember { mutableStateOf(false) }
+    var manualPullRefreshing by remember { mutableStateOf(false) }
+
+    LaunchedEffect(manualPullRefreshing, newsLoading) {
+        if (manualPullRefreshing) {
+            delay(650L)
+            if (!newsLoading) {
+                manualPullRefreshing = false
+            }
+        }
+    }
 
     // Build compact 6-column grid tiles with Download & All Sites always accessible (matches Screenshot #1!)
     val tiles: List<GridTile> = remember(speedDialItems) {
@@ -1830,11 +2008,19 @@ private fun UcHomeScreen(
     }
     val rows = tiles.chunked(6)
 
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+    PullToRefreshBox(
+        isRefreshing = manualPullRefreshing || (newsEnabled && newsLoading),
+        onRefresh = {
+            manualPullRefreshing = true
+            onRefreshNews()
+        },
+        modifier = Modifier.fillMaxSize()
     ) {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
         // 6-column rounded-square Speed Dial icon grid
         items(rows.size) { rowIdx ->
             val row = rows[rowIdx]
@@ -2207,5 +2393,6 @@ private fun UcHomeScreen(
                 }
             }
         }
+    }
     }
 }
