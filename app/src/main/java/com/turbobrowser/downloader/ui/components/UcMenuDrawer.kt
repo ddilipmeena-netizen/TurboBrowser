@@ -19,9 +19,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AddCircleOutline
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.Build
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DesktopWindows
 import androidx.compose.material.icons.rounded.Download
@@ -70,6 +72,7 @@ fun UcMenuDrawer(
     isIncognito: Boolean,
     isHome: Boolean,
     isBookmarked: Boolean,
+    isInSpeedDial: Boolean,
     nightMode: Boolean,
     adBlockEnabled: Boolean,
     redirectGuardEnabled: Boolean,
@@ -86,6 +89,7 @@ fun UcMenuDrawer(
     onOpenIncognito: () -> Unit,
     onOpenTools: () -> Unit,
     onToggleBookmark: () -> Unit,
+    onAddToSpeedDial: () -> Unit,
     onToggleNightMode: () -> Unit,
     onToggleDesktopForSite: () -> Unit,
     onRefresh: () -> Unit,
@@ -324,6 +328,58 @@ fun UcMenuDrawer(
 
                 Spacer(Modifier.height(12.dp))
                 if (!isHome && !currentSiteHost.isNullOrBlank()) {
+                    Surface(
+                        color = if (isIncognito) palette.incognitoCard else palette.elevated,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp)
+                            .clickable {
+                                onAddToSpeedDial()
+                                onDismiss()
+                            }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = if (isInSpeedDial) Icons.Rounded.CheckCircle else Icons.Rounded.AddCircleOutline,
+                                    contentDescription = null,
+                                    tint = if (isInSpeedDial) Color(0xFF16A34A) else Color(0xFFFF8A1F),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Column {
+                                    Text(
+                                        text = if (isInSpeedDial) "In Speed Dial (Tap to Edit)" else "Add to Speed Dial",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (isIncognito) Color.White else palette.textPrimary
+                                    )
+                                    Text(
+                                        text = currentSiteHost,
+                                        fontSize = 10.sp,
+                                        color = palette.textSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            Text(
+                                text = if (isInSpeedDial) "Edit" else "Add",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (isInSpeedDial) Color(0xFF16A34A) else Color(0xFFFF8A1F)
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
                     Surface(
                         color = if (isIncognito) palette.incognitoCard else palette.elevated,
                         shape = RoundedCornerShape(12.dp),

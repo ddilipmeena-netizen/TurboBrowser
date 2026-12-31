@@ -8,6 +8,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.Message
 import android.speech.RecognizerIntent
+import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.RenderProcessGoneDetail
@@ -99,6 +100,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -277,6 +279,7 @@ fun BrowserScreen(
     var historyInitialThisTab by remember { mutableStateOf(false) }
     var editingSpeedDial by remember { mutableStateOf<SpeedDialEntity?>(null) }
     var showAddSpeedDial by remember { mutableStateOf(false) }
+    var prefillSpeedDial by remember { mutableStateOf<Pair<String, String>?>(null) }
     var showManageCardsDialog by remember { mutableStateOf(false) }
 
     val urlSuggestions = remember(
@@ -738,10 +741,14 @@ fun BrowserScreen(
     }
 
     LaunchedEffect(isBrowserVisible) {
-        if (!isBrowserVisible && isAddressFocused) {
+        if (!isBrowserVisible) {
             isAddressFocused = false
             onClearGoogleSuggestions()
-            focusManager.clearFocus()
+            focusManager.clearFocus(force = true)
+        }
+        webViews.values.forEach { wv ->
+            wv.visibility = if (isBrowserVisible) View.VISIBLE else View.INVISIBLE
+            wv.isEnabled = isBrowserVisible
         }
     }
 
@@ -755,7 +762,10 @@ fun BrowserScreen(
             }
             showMenuDrawer -> showMenuDrawer = false
             editingSpeedDial != null -> editingSpeedDial = null
-            showAddSpeedDial -> showAddSpeedDial = false
+            showAddSpeedDial -> {
+                showAddSpeedDial = false
+                prefillSpeedDial = null
+            }
             showManageCardsDialog -> showManageCardsDialog = false
             showBookmarksDialog -> showBookmarksDialog = false
             showToolsDialog -> showToolsDialog = false
@@ -1230,10 +1240,14 @@ fun BrowserScreen(
                                     factory = {
                                         (wv.parent as? ViewGroup)?.removeView(wv)
                                         wv.setBackgroundColor(displayedBg.toArgb())
+                                        wv.visibility = if (isBrowserVisible) View.VISIBLE else View.INVISIBLE
+                                        wv.isEnabled = isBrowserVisible
                                         wv
                                     },
                                     update = {
                                         it.setBackgroundColor(displayedBg.toArgb())
+                                        it.visibility = if (isBrowserVisible) View.VISIBLE else View.INVISIBLE
+                                        it.isEnabled = isBrowserVisible
                                     },
                                     modifier = Modifier.fillMaxSize()
                                 )
@@ -1431,10 +1445,17 @@ fun BrowserScreen(
 
         // Slide-up UC Browser Menu Drawer (Screenshot #2!)
         if (showMenuDrawer) {
+            val normalizedCurrentUrl = activeTab.url.trim().trimEnd('/').lowercase()
+            val currentHost = if (isHome) null else RedirectGuard.baseDomain(activeTab.url)
+            val existingSpeedDial = if (isHome) null else speedDialItems.firstOrNull { item ->
+                item.url.trim().trimEnd('/').lowercase() == normalizedCurrentUrl ||
+                    (currentHost != null && RedirectGuard.baseDomain(item.url) == currentHost)
+            }
             UcMenuDrawer(
                 isIncognito = isIncognito,
                 isHome = isHome,
                 isBookmarked = isBookmarked,
+                isInSpeedDial = existingSpeedDial != null,
                 nightMode = nightMode,
                 adBlockEnabled = adBlockEnabled,
                 redirectGuardEnabled = redirectGuardEnabled,
@@ -1454,6 +1475,23 @@ fun BrowserScreen(
                 onOpenIncognito = { onNewTab(true) },
                 onOpenTools = { showToolsDialog = true },
                 onToggleBookmark = { onToggleBookmark(activeTab.title, activeTab.url) },
+                onAddToSpeedDial = {
+                    if (!isHome) {
+                        if (existingSpeedDial != null) {
+                            editingSpeedDial = existingSpeedDial
+                        } else {
+                            val suggestedTitle = activeTab.title
+                                .takeIf { it.isNotBlank() && !it.startsWith("http", ignoreCase = true) }
+                                ?.take(24)
+                                ?: (RedirectGuard.extractHost(activeTab.url) ?: "Website")
+                                    .removePrefix("www.")
+                                    .substringBefore('.')
+                                    .replaceFirstChar { it.uppercase() }
+                            prefillSpeedDial = suggestedTitle to activeTab.url
+                            showAddSpeedDial = true
+                        }
+                    }
+                },
                 onToggleNightMode = onToggleNightMode,
                 onToggleDesktopForSite = {
                     if (!isHome) onToggleDesktopForSite(activeTab.url)
@@ -1652,6 +1690,37 @@ fun BrowserScreen(
                             }
                         }
                     }
+                    if (!isHome) {
+                        val normalizedCurrentUrl = activeTab.url.trim().trimEnd('/').lowercase()
+                        val currentHost = RedirectGuard.baseDomain(activeTab.url)
+                        val existingSd = speedDialItems.firstOrNull { item ->
+                            item.url.trim().trimEnd('/').lowercase() == normalizedCurrentUrl ||
+                                (currentHost != null && RedirectGuard.baseDomain(item.url) == currentHost)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                showToolsDialog = false
+                                if (existingSd != null) {
+                                    editingSpeedDial = existingSd
+                                } else {
+                                    val suggestedTitle = activeTab.title
+                                        .takeIf { it.isNotBlank() && !it.startsWith("http", ignoreCase = true) }
+                                        ?.take(24)
+                                        ?: (RedirectGuard.extractHost(activeTab.url) ?: "Website")
+                                            .removePrefix("www.")
+                                            .substringBefore('.')
+                                            .replaceFirstChar { it.uppercase() }
+                                    prefillSpeedDial = suggestedTitle to activeTab.url
+                                    showAddSpeedDial = true
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (existingSd != null) "Edit Speed Dial Card" else "Add to Speed Dial")
+                        }
+                    }
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                         Column(Modifier.weight(1f)) {
                             Text("Desktop Site (All Sites)", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
@@ -1668,9 +1737,15 @@ fun BrowserScreen(
     if (showAddSpeedDial) {
         SpeedDialEditorDialog(
             existing = null,
-            onDismiss = { showAddSpeedDial = false },
+            initialTitle = prefillSpeedDial?.first.orEmpty(),
+            initialUrl = prefillSpeedDial?.second.orEmpty(),
+            onDismiss = {
+                showAddSpeedDial = false
+                prefillSpeedDial = null
+            },
             onSave = { title, url, colorHex ->
                 showAddSpeedDial = false
+                prefillSpeedDial = null
                 onAddSpeedDial(title, url, colorHex)
             }
         )

@@ -45,12 +45,14 @@ import com.turbobrowser.downloader.ui.theme.CyanTurbo
 @Composable
 fun SpeedDialEditorDialog(
     existing: SpeedDialEntity?,
+    initialTitle: String = "",
+    initialUrl: String = "",
     onDismiss: () -> Unit,
     onSave: (title: String, url: String, colorHex: Long) -> Unit,
     onDelete: (() -> Unit)? = null
 ) {
-    var title by remember(existing?.id) { mutableStateOf(existing?.title.orEmpty()) }
-    var url by remember(existing?.id) { mutableStateOf(existing?.url.orEmpty()) }
+    var title by remember(existing?.id, initialTitle) { mutableStateOf(existing?.title ?: initialTitle) }
+    var url by remember(existing?.id, initialUrl) { mutableStateOf(existing?.url ?: initialUrl) }
     var selectedColor by remember(existing?.id) {
         mutableLongStateOf(existing?.colorHex ?: DefaultSpeedDial.PRESET_COLORS.first())
     }

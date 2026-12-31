@@ -49,7 +49,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -316,16 +315,7 @@ class MainActivity : ComponentActivity() {
                         ) {
                             Surface(
                                 color = palette.background,
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .pointerInput(Unit) {
-                                        awaitPointerEventScope {
-                                            while (true) {
-                                                val event = awaitPointerEvent()
-                                                event.changes.forEach { it.consume() }
-                                            }
-                                        }
-                                    }
+                                modifier = Modifier.fillMaxSize()
                             ) {
                                 DownloadsScreen(
                                     downloads = downloads,
@@ -359,19 +349,11 @@ class MainActivity : ComponentActivity() {
                         ) {
                             Surface(
                                 color = palette.background,
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .pointerInput(Unit) {
-                                        awaitPointerEventScope {
-                                            while (true) {
-                                                val event = awaitPointerEvent()
-                                                event.changes.forEach { it.consume() }
-                                            }
-                                        }
-                                    }
+                                modifier = Modifier.fillMaxSize()
                             ) {
                                 SettingsScreen(
                                     settings = settings,
+                                    onBack = { viewModel.selectTab(MainTab.BROWSER) },
                                     onDefaultConnectionsChange = viewModel::setDefaultConnections,
                                     onMaxConcurrentChange = viewModel::setMaxConcurrentDownloads,
                                     onDynamicStealingChange = viewModel::setDynamicWorkStealing,

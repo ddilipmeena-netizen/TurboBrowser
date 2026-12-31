@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Campaign
 import androidx.compose.material.icons.rounded.Close
@@ -31,6 +32,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.InputChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -43,6 +45,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -64,6 +67,7 @@ import com.turbobrowser.downloader.ui.theme.EmeraldDone
 @Composable
 fun SettingsScreen(
     settings: AppSettings,
+    onBack: () -> Unit = {},
     onDefaultConnectionsChange: (Int) -> Unit,
     onMaxConcurrentChange: (Int) -> Unit,
     onDynamicStealingChange: (Boolean) -> Unit,
@@ -93,11 +97,14 @@ fun SettingsScreen(
     onOpenIncognitoTab: () -> Unit
 ) {
     var customDomainInput by remember { mutableStateOf("") }
+    var desktopDomainInput by remember { mutableStateOf("") }
     var adEnabledDraft by remember(settings.startupAdEnabled) { mutableStateOf(settings.startupAdEnabled) }
     var adTestModeDraft by remember(settings.adMobUseTestAds) { mutableStateOf(settings.adMobUseTestAds) }
     var adFormatDraft by remember(settings.adMobFormat) { mutableStateOf(settings.adMobFormat) }
     var adUnitIdDraft by remember(settings.adMobAdUnitId) { mutableStateOf(settings.adMobAdUnitId) }
-    val unitIdHint = AdMobConfig.validationHint(adUnitIdDraft)
+    var maxConcurrentDraft by remember(settings.maxConcurrentDownloads) { mutableFloatStateOf(settings.maxConcurrentDownloads.toFloat()) }
+    var maxRetriesDraft by remember(settings.maxRetries) { mutableFloatStateOf(settings.maxRetries.toFloat()) }
+    val unitIdHint = remember(adUnitIdDraft) { AdMobConfig.validationHint(adUnitIdDraft) }
 
     Column(
         modifier = Modifier
@@ -105,12 +112,24 @@ fun SettingsScreen(
             .background(MaterialTheme.colorScheme.background)
     ) {
         Surface(color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
-                Text("Turbo Settings", style = MaterialTheme.typography.titleLarge)
-                Text(
-                    "News language, startup ad, download folder, speed & privacy",
-                    style = MaterialTheme.typography.bodySmall
-                )
+            Row(
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onBack) {
+                    Icon(
+                        Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = "Back to browser",
+                        tint = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Turbo Settings", style = MaterialTheme.typography.titleLarge)
+                    Text(
+                        "News language, startup ad, download folder, speed & privacy",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
             }
         }
 
@@ -402,12 +421,15 @@ fun SettingsScreen(
                         )
                         Spacer(Modifier.height(14.dp))
                         Text(
-                            "Max Concurrent Downloads: ${settings.maxConcurrentDownloads}",
+                            "Max Concurrent Downloads: ${maxConcurrentDraft.toInt().coerceIn(1, 6)}",
                             style = MaterialTheme.typography.titleMedium
                         )
                         Slider(
-                            value = settings.maxConcurrentDownloads.toFloat(),
-                            onValueChange = { onMaxConcurrentChange(it.toInt().coerceIn(1, 6)) },
+                            value = maxConcurrentDraft,
+                            onValueChange = { maxConcurrentDraft = it },
+                            onValueChangeFinished = {
+                                onMaxConcurrentChange(maxConcurrentDraft.toInt().coerceIn(1, 6))
+                            },
                             valueRange = 1f..6f,
                             steps = 4,
                             colors = SliderDefaults.colors(thumbColor = CyanTurbo, activeTrackColor = CyanTurbo)
@@ -421,12 +443,15 @@ fun SettingsScreen(
                         )
                         Spacer(Modifier.height(10.dp))
                         Text(
-                            "Auto-Retry Attempts per Segment: ${settings.maxRetries}",
+                            "Auto-Retry Attempts per Segment: ${maxRetriesDraft.toInt().coerceIn(0, 10)}",
                             style = MaterialTheme.typography.titleMedium
                         )
                         Slider(
-                            value = settings.maxRetries.toFloat(),
-                            onValueChange = { onMaxRetriesChange(it.toInt().coerceIn(0, 10)) },
+                            value = maxRetriesDraft,
+                            onValueChange = { maxRetriesDraft = it },
+                            onValueChangeFinished = {
+                                onMaxRetriesChange(maxRetriesDraft.toInt().coerceIn(0, 10))
+                            },
                             valueRange = 0f..10f,
                             steps = 9,
                             colors = SliderDefaults.colors(thumbColor = CyanTurbo, activeTrackColor = CyanTurbo)
@@ -494,7 +519,6 @@ fun SettingsScreen(
                             checked = settings.desktopUserAgent,
                             onCheckedChange = onDesktopUaChange
                         )
-                        var desktopDomainInput by remember { mutableStateOf("") }
                         Text("Desktop Mode Websites (Per-Site)", style = MaterialTheme.typography.titleMedium)
                         Row(
                             modifier = Modifier.fillMaxWidth(),

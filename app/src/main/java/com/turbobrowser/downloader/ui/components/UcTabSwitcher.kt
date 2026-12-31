@@ -2,9 +2,12 @@ package com.turbobrowser.downloader.ui.components
 
 import android.graphics.Bitmap
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import kotlinx.coroutines.delay
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -491,30 +494,70 @@ private fun TabPreviewCard(
     onClose: () -> Unit
 ) {
     val isHome = tab.url == BrowserTab.HOME_URL
-    var dragOffsetY by remember { mutableFloatStateOf(0f) }
-    val animatedOffsetY by animateFloatAsState(targetValue = dragOffsetY, label = "tabDragY")
-    val cardAlpha = (1f - abs(animatedOffsetY) / 420f).coerceIn(0.25f, 1f)
+    var dragOffsetY by remember(tab.id) { mutableFloatStateOf(0f) }
+    var isClosing by remember(tab.id) { mutableStateOf(false) }
+
+    val targetY = if (isClosing) -950f else dragOffsetY
+    val animatedOffsetY by animateFloatAsState(
+        targetValue = targetY,
+        animationSpec = tween(
+            durationMillis = if (isClosing) 230 else 140,
+            easing = FastOutSlowInEasing
+        ),
+        label = "tabDragY"
+    )
+    val closeScale by animateFloatAsState(
+        targetValue = if (isClosing) 0.78f else 1f,
+        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+        label = "tabCloseScale"
+    )
+    val closeAlpha by animateFloatAsState(
+        targetValue = if (isClosing) 0f else (1f - abs(dragOffsetY) / 420f).coerceIn(0.25f, 1f),
+        animationSpec = tween(durationMillis = if (isClosing) 200 else 120),
+        label = "tabCloseAlpha"
+    )
+    val triggerClose: () -> Unit = {
+        if (!isClosing) {
+            isClosing = true
+        }
+    }
+
+    LaunchedEffect(isClosing) {
+        if (isClosing) {
+            delay(215L)
+            onClose()
+        }
+    }
+
     val titleAccent = if (tab.isIncognito) Color(0xFFC084FC) else Color(0xFFFF9800)
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .offset { IntOffset(0, animatedOffsetY.roundToInt()) }
-            .alpha(cardAlpha)
+            .graphicsLayer {
+                scaleX = closeScale
+                scaleY = closeScale
+                alpha = closeAlpha
+            }
             .pointerInput(tab.id) {
                 detectVerticalDragGestures(
                     onDragEnd = {
                         if (dragOffsetY < -180f) {
-                            onClose()
-                        } else {
+                            triggerClose()
+                        } else if (!isClosing) {
                             dragOffsetY = 0f
                         }
                     },
-                    onDragCancel = { dragOffsetY = 0f },
+                    onDragCancel = {
+                        if (!isClosing) dragOffsetY = 0f
+                    },
                     onVerticalDrag = { _, dragAmount ->
-                        val next = dragOffsetY + dragAmount
-                        if (next <= 24f) {
-                            dragOffsetY = next
+                        if (!isClosing) {
+                            val next = dragOffsetY + dragAmount
+                            if (next <= 24f) {
+                                dragOffsetY = next
+                            }
                         }
                     }
                 )
@@ -710,7 +753,7 @@ private fun TabPreviewCard(
                                 listOf(Color.Black.copy(alpha = 0.35f), Color.Black.copy(alpha = 0.6f))
                             )
                         )
-                        .clickable { onClose() },
+                        .clickable { triggerClose() },
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
