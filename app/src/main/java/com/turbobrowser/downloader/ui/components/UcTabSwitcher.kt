@@ -60,6 +60,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
@@ -71,6 +72,7 @@ import com.turbobrowser.downloader.browser.RedirectGuard
 import com.turbobrowser.downloader.data.model.SpeedDialEntity
 import com.turbobrowser.downloader.ui.BrowserTab
 import kotlin.math.abs
+import kotlin.math.absoluteValue
 import kotlin.math.roundToInt
 
 /**
@@ -278,20 +280,35 @@ fun UcTabSwitcher(
             ) { page ->
                 val tab = visibleTabs.getOrNull(page) ?: return@HorizontalPager
                 val isCurrent = tab.id == activeTabId
-                TabPreviewCard(
-                    tab = tab,
-                    isCurrent = isCurrent,
-                    previewBitmap = tabPreviews[tab.id],
-                    speedDialItems = speedDialItems,
-                    onSelect = {
-                        onSelectTab(tab.id)
-                        onDismiss()
-                    },
-                    onClose = { onCloseTab(tab.id) }
-                )
+                val pageOffset = ((pagerState.currentPage - page) + pagerState.currentPageOffsetFraction)
+                    .absoluteValue
+                    .coerceIn(0f, 1f)
+                val cardScale = 1f - (0.12f * pageOffset)
+                val cardAlpha = 1f - (0.38f * pageOffset)
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            scaleX = cardScale
+                            scaleY = cardScale
+                            alpha = cardAlpha
+                        }
+                ) {
+                    TabPreviewCard(
+                        tab = tab,
+                        isCurrent = isCurrent,
+                        previewBitmap = tabPreviews[tab.id],
+                        speedDialItems = speedDialItems,
+                        onSelect = {
+                            onSelectTab(tab.id)
+                            onDismiss()
+                        },
+                        onClose = { onCloseTab(tab.id) }
+                    )
+                }
             }
 
-            // Thin horizontal scroll indicator line below cards (matches screenshot!)
+            // Thin horizontal scroll indicator line below cards (glides smoothly while swiping)
             Spacer(Modifier.height(16.dp))
             Box(
                 modifier = Modifier
@@ -308,9 +325,11 @@ fun UcTabSwitcher(
                         .clip(RoundedCornerShape(1.dp))
                         .background(Color.White.copy(alpha = 0.22f))
                 ) {
-                    val progressOffset = (pagerState.currentPage.coerceIn(0, total - 1)) * fraction
+                    val smoothPage = (pagerState.currentPage + pagerState.currentPageOffsetFraction)
+                        .coerceIn(0f, (total - 1).toFloat())
+                    val progressOffset = smoothPage * fraction
                     Row(modifier = Modifier.fillMaxSize()) {
-                        if (progressOffset > 0f) {
+                        if (progressOffset > 0.001f) {
                             Spacer(modifier = Modifier.weight(progressOffset))
                         }
                         Box(
@@ -321,7 +340,7 @@ fun UcTabSwitcher(
                                 .background(Color.White.copy(alpha = 0.9f))
                         )
                         val remaining = (1f - progressOffset - fraction).coerceAtLeast(0f)
-                        if (remaining > 0f) {
+                        if (remaining > 0.001f) {
                             Spacer(modifier = Modifier.weight(remaining))
                         }
                     }

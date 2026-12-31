@@ -20,10 +20,17 @@ import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -184,6 +191,7 @@ private enum class SpecialTileKind { DOWNLOAD, ALL_SITES }
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun BrowserScreen(
+    isBrowserVisible: Boolean = true,
     tabs: List<BrowserTab>,
     activeTabId: String,
     lastClosedTab: BrowserTab?,
@@ -729,8 +737,16 @@ fun BrowserScreen(
         }
     }
 
+    LaunchedEffect(isBrowserVisible) {
+        if (!isBrowserVisible && isAddressFocused) {
+            isAddressFocused = false
+            onClearGoogleSuggestions()
+            focusManager.clearFocus()
+        }
+    }
+
     val activeWebView = if (!isHome) webViews[activeTab.id] else null
-    BackHandler(enabled = true) {
+    BackHandler(enabled = isBrowserVisible) {
         when {
             isAddressFocused -> {
                 isAddressFocused = false
@@ -1132,138 +1148,184 @@ fun BrowserScreen(
                 }
             }
 
-            // Main Viewport: Clean UC Browser Home OR Live WebView with smooth loading screen
+            // Main Viewport: Clean UC Browser Home OR Live WebView with smooth tab-switch & loading animations
             Box(modifier = Modifier.weight(1f).fillMaxWidth().background(screenBg)) {
-                if (isHome) {
-                    UcHomeScreen(
-                        isIncognito = isIncognito,
-                        speedDialItems = speedDialItems,
-                        historyItems = historyItems,
-                        expiredDownloadsCount = expiredDownloads.size,
-                        newsEnabled = newsEnabled,
-                        newsLanguage = newsLanguage,
-                        newsArticles = newsArticles,
-                        newsLoading = newsLoading,
-                        newsError = newsError,
-                        onNewsLanguageChange = onNewsLanguageChange,
-                        onRefreshNews = onRefreshNews,
-                        onOpenUrl = onNavigate,
-                        onOpenDownloads = onJumpToDownloads,
-                        onOpenManageCards = { showManageCardsDialog = true },
-                        onEditSpeedDial = { editingSpeedDial = it },
-                        onClearHistory = onClearAllHistory,
-                        onOpenHistoryDialog = {
-                            historyInitialThisTab = false
-                            showHistoryDialog = true
+                val viewportKey = activeTab.id to isHome
+                AnimatedContent(
+                    targetState = viewportKey,
+                    contentKey = { it },
+                    transitionSpec = {
+                        val sameTab = initialState.first == targetState.first
+                        if (sameTab) {
+                            (fadeIn(tween(200)) + scaleIn(
+                                initialScale = 0.97f,
+                                animationSpec = tween(220, easing = FastOutSlowInEasing)
+                            )) togetherWith (fadeOut(tween(150)) + scaleOut(
+                                targetScale = 0.97f,
+                                animationSpec = tween(180, easing = FastOutSlowInEasing)
+                            ))
+                        } else {
+                            val fromIdx = tabs.indexOfFirst { it.id == initialState.first }
+                            val toIdx = tabs.indexOfFirst { it.id == targetState.first }
+                            val forward = if (fromIdx >= 0 && toIdx >= 0) toIdx >= fromIdx else true
+                            (slideInHorizontally(
+                                animationSpec = tween(240, easing = FastOutSlowInEasing),
+                                initialOffsetX = { width -> if (forward) width / 5 else -width / 5 }
+                            ) + fadeIn(tween(220)) + scaleIn(
+                                initialScale = 0.96f,
+                                animationSpec = tween(240, easing = FastOutSlowInEasing)
+                            )) togetherWith (slideOutHorizontally(
+                                animationSpec = tween(200, easing = FastOutSlowInEasing),
+                                targetOffsetX = { width -> if (forward) -width / 5 else width / 5 }
+                            ) + fadeOut(tween(160)) + scaleOut(
+                                targetScale = 0.96f,
+                                animationSpec = tween(200, easing = FastOutSlowInEasing)
+                            ))
                         }
-                    )
-                } else {
-                    val webView = key(activeTab.id) {
-                        val wv = getOrCreateWebView(activeTab)
-                        LaunchedEffect(activeTab.id, activeTab.url) {
-                            if (wv.url.isNullOrBlank() && activeTab.url != BrowserTab.HOME_URL) {
-                                pageVisualReady[activeTab.id] = false
-                                wv.loadUrl(activeTab.url)
+                    },
+                    label = "tab_viewport_transition",
+                    modifier = Modifier.fillMaxSize()
+                ) { (tabId, tabIsHome) ->
+                    val displayedTab = tabs.firstOrNull { it.id == tabId }
+                    val displayedIsIncognito = displayedTab?.isIncognito ?: isIncognito
+                    val displayedBg = if (displayedIsIncognito) palette.incognitoBg else palette.background
+                    val displayedAccent = if (displayedIsIncognito) palette.incognitoAccent else palette.primary
+
+                    if (displayedTab == null) {
+                        Box(modifier = Modifier.fillMaxSize().background(displayedBg))
+                    } else if (tabIsHome) {
+                        UcHomeScreen(
+                            isIncognito = displayedIsIncognito,
+                            speedDialItems = speedDialItems,
+                            historyItems = historyItems,
+                            expiredDownloadsCount = expiredDownloads.size,
+                            newsEnabled = newsEnabled,
+                            newsLanguage = newsLanguage,
+                            newsArticles = newsArticles,
+                            newsLoading = newsLoading,
+                            newsError = newsError,
+                            onNewsLanguageChange = onNewsLanguageChange,
+                            onRefreshNews = onRefreshNews,
+                            onOpenUrl = onNavigate,
+                            onOpenDownloads = onJumpToDownloads,
+                            onOpenManageCards = { showManageCardsDialog = true },
+                            onEditSpeedDial = { editingSpeedDial = it },
+                            onClearHistory = onClearAllHistory,
+                            onOpenHistoryDialog = {
+                                historyInitialThisTab = false
+                                showHistoryDialog = true
                             }
-                        }
-                        AndroidView(
-                            factory = {
-                                (wv.parent as? ViewGroup)?.removeView(wv)
-                                wv.setBackgroundColor(screenBg.toArgb())
-                                wv
-                            },
-                            update = {
-                                it.setBackgroundColor(screenBg.toArgb())
-                            },
-                            modifier = Modifier.fillMaxSize()
                         )
-                        wv
-                    }
-
-                    val showLoadingOverlay = pageVisualReady[activeTab.id] != true
-                    val displayHost = remember(activeTab.url) {
-                        RedirectGuard.extractHost(activeTab.url)
-                            ?: activeTab.url.removePrefix("https://").removePrefix("http://").substringBefore('/')
-                    }
-                    val isSearchPage = activeTab.url.contains("/search?", ignoreCase = true) ||
-                        activeTab.url.contains("?q=", ignoreCase = true)
-
-                    androidx.compose.animation.AnimatedVisibility(
-                        visible = showLoadingOverlay,
-                        enter = fadeIn(animationSpec = tween(60)),
-                        exit = fadeOut(animationSpec = tween(180)),
-                        modifier = Modifier.fillMaxSize()
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(screenBg),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(12.dp),
-                                modifier = Modifier.padding(horizontal = 28.dp)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(48.dp),
-                                        color = accent,
-                                        trackColor = palette.elevated,
-                                        strokeWidth = 3.5.dp
-                                    )
-                                    Icon(
-                                        imageVector = if (isSearchPage) Icons.Rounded.Search else Icons.Rounded.Language,
-                                        contentDescription = null,
-                                        tint = accent,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                }
-                                Text(
-                                    text = if (isSearchPage) "Searching $searchEngineName…" else "Loading $displayHost…",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = if (isIncognito) Color.White else palette.textPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    textAlign = TextAlign.Center
-                                )
-                                Text(
-                                    text = activeTab.url,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = palette.textSecondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    textAlign = TextAlign.Center
-                                )
-                                val pct = activeTab.progress.coerceIn(5, 99)
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    LinearProgressIndicator(
-                                        progress = { pct / 100f },
-                                        modifier = Modifier
-                                            .width(170.dp)
-                                            .height(5.dp)
-                                            .clip(RoundedCornerShape(4.dp)),
-                                        color = accent,
-                                        trackColor = palette.elevated
-                                    )
-                                    Text(
-                                        text = "$pct%",
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = palette.textSecondary
-                                    )
-                                }
-                                TextButton(
-                                    onClick = {
-                                        webView.stopLoading()
-                                        pageVisualReady[activeTab.id] = true
-                                        onGoHome()
+                    } else {
+                        Box(modifier = Modifier.fillMaxSize().background(displayedBg)) {
+                            val webView = key(displayedTab.id) {
+                                val wv = getOrCreateWebView(displayedTab)
+                                LaunchedEffect(displayedTab.id, displayedTab.url) {
+                                    if (wv.url.isNullOrBlank() && displayedTab.url != BrowserTab.HOME_URL) {
+                                        pageVisualReady[displayedTab.id] = false
+                                        wv.loadUrl(displayedTab.url)
                                     }
+                                }
+                                AndroidView(
+                                    factory = {
+                                        (wv.parent as? ViewGroup)?.removeView(wv)
+                                        wv.setBackgroundColor(displayedBg.toArgb())
+                                        wv
+                                    },
+                                    update = {
+                                        it.setBackgroundColor(displayedBg.toArgb())
+                                    },
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                                wv
+                            }
+
+                            val showLoadingOverlay = pageVisualReady[displayedTab.id] != true
+                            val displayHost = remember(displayedTab.url) {
+                                RedirectGuard.extractHost(displayedTab.url)
+                                    ?: displayedTab.url.removePrefix("https://").removePrefix("http://").substringBefore('/')
+                            }
+                            val isSearchPage = displayedTab.url.contains("/search?", ignoreCase = true) ||
+                                displayedTab.url.contains("?q=", ignoreCase = true)
+
+                            androidx.compose.animation.AnimatedVisibility(
+                                visible = showLoadingOverlay,
+                                enter = fadeIn(animationSpec = tween(60)),
+                                exit = fadeOut(animationSpec = tween(180)),
+                                modifier = Modifier.fillMaxSize()
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(displayedBg),
+                                    contentAlignment = Alignment.Center
                                 ) {
-                                    Text("Cancel", color = palette.textSecondary, fontSize = 12.sp)
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                                        modifier = Modifier.padding(horizontal = 28.dp)
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(48.dp),
+                                                color = displayedAccent,
+                                                trackColor = palette.elevated,
+                                                strokeWidth = 3.5.dp
+                                            )
+                                            Icon(
+                                                imageVector = if (isSearchPage) Icons.Rounded.Search else Icons.Rounded.Language,
+                                                contentDescription = null,
+                                                tint = displayedAccent,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
+                                        Text(
+                                            text = if (isSearchPage) "Searching $searchEngineName…" else "Loading $displayHost…",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = if (displayedIsIncognito) Color.White else palette.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            textAlign = TextAlign.Center
+                                        )
+                                        Text(
+                                            text = displayedTab.url,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = palette.textSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            textAlign = TextAlign.Center
+                                        )
+                                        val pct = displayedTab.progress.coerceIn(5, 99)
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            LinearProgressIndicator(
+                                                progress = { pct / 100f },
+                                                modifier = Modifier
+                                                    .width(170.dp)
+                                                    .height(5.dp)
+                                                    .clip(RoundedCornerShape(4.dp)),
+                                                color = displayedAccent,
+                                                trackColor = palette.elevated
+                                            )
+                                            Text(
+                                                text = "$pct%",
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = palette.textSecondary
+                                            )
+                                        }
+                                        TextButton(
+                                            onClick = {
+                                                webView.stopLoading()
+                                                pageVisualReady[displayedTab.id] = true
+                                                onGoHome()
+                                            }
+                                        ) {
+                                            Text("Cancel", color = palette.textSecondary, fontSize = 12.sp)
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1419,8 +1481,14 @@ fun BrowserScreen(
         // Full-screen UC Browser Tab Switcher Card Carousel
         androidx.compose.animation.AnimatedVisibility(
             visible = showTabSwitcher,
-            enter = fadeIn(animationSpec = tween(160)),
-            exit = fadeOut(animationSpec = tween(140)),
+            enter = fadeIn(animationSpec = tween(200)) + scaleIn(
+                initialScale = 1.07f,
+                animationSpec = tween(240, easing = FastOutSlowInEasing)
+            ),
+            exit = fadeOut(animationSpec = tween(160)) + scaleOut(
+                targetScale = 1.07f,
+                animationSpec = tween(200, easing = FastOutSlowInEasing)
+            ),
             modifier = Modifier.fillMaxSize()
         ) {
             UcTabSwitcher(

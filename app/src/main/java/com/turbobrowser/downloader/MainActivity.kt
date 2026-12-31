@@ -13,6 +13,13 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -42,6 +49,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -226,119 +234,173 @@ class MainActivity : ComponentActivity() {
                     }
                 ) { innerPadding ->
                     Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
-                        when (selectedTab) {
-                            MainTab.BROWSER -> BrowserScreen(
-                                tabs = browserTabs,
-                                activeTabId = activeBrowserTabId,
-                                lastClosedTab = lastClosedTab,
-                                speedDialItems = speedDialItems,
-                                bookmarks = bookmarks,
-                                historyItems = historyItems,
-                                searchHistoryItems = searchHistoryItems,
-                                searchEngineName = settings.searchEngine.displayName,
-                                googleSuggestions = googleSuggestions,
-                                newsEnabled = settings.newsEnabled,
-                                newsLanguage = settings.newsLanguage,
-                                newsArticles = newsArticles,
-                                newsLoading = newsLoading,
-                                newsError = newsError,
-                                downloads = downloads,
-                                refreshMode = refreshMode,
-                                desktopUserAgent = settings.desktopUserAgent,
-                                desktopModeDomains = settings.desktopModeDomains,
-                                nightMode = settings.nightMode,
-                                adBlockEnabled = settings.adBlockEnabled,
-                                redirectGuardEnabled = settings.redirectGuardEnabled,
-                                totalBlockedAds = totalBlockedAds,
-                                customBlockedDomains = settings.customBlockedDomains,
-                                defaultConnections = settings.defaultConnections,
-                                pendingNavCommand = viewModel.pendingNavCommand,
-                                onAddressQueryChanged = viewModel::onAddressQueryChanged,
-                                onClearGoogleSuggestions = viewModel::clearGoogleSuggestions,
-                                onNewsLanguageChange = viewModel::setNewsLanguage,
-                                onRefreshNews = { viewModel.loadNews(force = true) },
-                                onNavigate = viewModel::navigateActiveTab,
-                                onNewTab = { incognito -> viewModel.newBrowserTab(incognito = incognito) },
-                                onSelectTab = viewModel::selectBrowserTab,
-                                onCloseTab = viewModel::closeBrowserTab,
-                                onCloseAllIncognito = viewModel::closeAllIncognitoTabs,
-                                onCloseAllTabs = viewModel::closeAllTabs,
-                                onUndoCloseTab = viewModel::reopenLastClosedTab,
-                                onGoHome = viewModel::goHome,
-                                onToggleDesktopUa = { viewModel.setDesktopUserAgent(!settings.desktopUserAgent) },
-                                onToggleDesktopForSite = viewModel::toggleDesktopModeForUrl,
-                                onToggleNightMode = { viewModel.setNightMode(!settings.nightMode) },
-                                onToggleAdBlock = { viewModel.setAdBlockEnabled(!settings.adBlockEnabled) },
-                                onToggleRedirectGuard = { viewModel.setRedirectGuardEnabled(!settings.redirectGuardEnabled) },
-                                onBlockDomain = viewModel::addCustomBlockedDomain,
-                                onPinCurrentSiteAsMain = viewModel::pinCurrentSiteAsMain,
-                                onShowMessage = viewModel::showToast,
-                                onToggleBookmark = viewModel::toggleBookmark,
-                                onDeleteBookmark = viewModel::deleteBookmark,
-                                onDeleteHistoryEntry = viewModel::deleteHistoryEntry,
-                                onClearAllHistory = viewModel::clearAllHistory,
-                                onDeleteSearchHistoryEntry = viewModel::deleteSearchHistoryEntry,
-                                onClearSearchHistory = viewModel::clearSearchHistory,
-                                onAddSpeedDial = viewModel::addSpeedDial,
-                                onUpdateSpeedDial = viewModel::updateSpeedDial,
-                                onDeleteSpeedDial = viewModel::deleteSpeedDial,
-                                onMoveSpeedDial = viewModel::moveSpeedDial,
-                                onResetSpeedDial = viewModel::resetSpeedDialDefaults,
-                                onUpdateTabMeta = viewModel::updateBrowserTabMeta,
-                                onBlockedAd = viewModel::incrementBlockedAds,
-                                onDownloadIntercepted = viewModel::onBrowserDownloadIntercepted,
-                                onCancelRefreshMode = viewModel::cancelRefreshMode,
-                                onJumpToDownloads = { viewModel.selectTab(MainTab.DOWNLOADS) },
-                                onOpenSettings = { viewModel.selectTab(MainTab.SETTINGS) },
-                                onRequestExit = { exitAppCleanly() }
-                            )
+                        // Keep BrowserScreen always mounted so opening Downloads/Settings never destroys or reloads WebViews
+                        BrowserScreen(
+                            isBrowserVisible = selectedTab == MainTab.BROWSER,
+                            tabs = browserTabs,
+                            activeTabId = activeBrowserTabId,
+                            lastClosedTab = lastClosedTab,
+                            speedDialItems = speedDialItems,
+                            bookmarks = bookmarks,
+                            historyItems = historyItems,
+                            searchHistoryItems = searchHistoryItems,
+                            searchEngineName = settings.searchEngine.displayName,
+                            googleSuggestions = googleSuggestions,
+                            newsEnabled = settings.newsEnabled,
+                            newsLanguage = settings.newsLanguage,
+                            newsArticles = newsArticles,
+                            newsLoading = newsLoading,
+                            newsError = newsError,
+                            downloads = downloads,
+                            refreshMode = refreshMode,
+                            desktopUserAgent = settings.desktopUserAgent,
+                            desktopModeDomains = settings.desktopModeDomains,
+                            nightMode = settings.nightMode,
+                            adBlockEnabled = settings.adBlockEnabled,
+                            redirectGuardEnabled = settings.redirectGuardEnabled,
+                            totalBlockedAds = totalBlockedAds,
+                            customBlockedDomains = settings.customBlockedDomains,
+                            defaultConnections = settings.defaultConnections,
+                            pendingNavCommand = viewModel.pendingNavCommand,
+                            onAddressQueryChanged = viewModel::onAddressQueryChanged,
+                            onClearGoogleSuggestions = viewModel::clearGoogleSuggestions,
+                            onNewsLanguageChange = viewModel::setNewsLanguage,
+                            onRefreshNews = { viewModel.loadNews(force = true) },
+                            onNavigate = viewModel::navigateActiveTab,
+                            onNewTab = { incognito -> viewModel.newBrowserTab(incognito = incognito) },
+                            onSelectTab = viewModel::selectBrowserTab,
+                            onCloseTab = viewModel::closeBrowserTab,
+                            onCloseAllIncognito = viewModel::closeAllIncognitoTabs,
+                            onCloseAllTabs = viewModel::closeAllTabs,
+                            onUndoCloseTab = viewModel::reopenLastClosedTab,
+                            onGoHome = viewModel::goHome,
+                            onToggleDesktopUa = { viewModel.setDesktopUserAgent(!settings.desktopUserAgent) },
+                            onToggleDesktopForSite = viewModel::toggleDesktopModeForUrl,
+                            onToggleNightMode = { viewModel.setNightMode(!settings.nightMode) },
+                            onToggleAdBlock = { viewModel.setAdBlockEnabled(!settings.adBlockEnabled) },
+                            onToggleRedirectGuard = { viewModel.setRedirectGuardEnabled(!settings.redirectGuardEnabled) },
+                            onBlockDomain = viewModel::addCustomBlockedDomain,
+                            onPinCurrentSiteAsMain = viewModel::pinCurrentSiteAsMain,
+                            onShowMessage = viewModel::showToast,
+                            onToggleBookmark = viewModel::toggleBookmark,
+                            onDeleteBookmark = viewModel::deleteBookmark,
+                            onDeleteHistoryEntry = viewModel::deleteHistoryEntry,
+                            onClearAllHistory = viewModel::clearAllHistory,
+                            onDeleteSearchHistoryEntry = viewModel::deleteSearchHistoryEntry,
+                            onClearSearchHistory = viewModel::clearSearchHistory,
+                            onAddSpeedDial = viewModel::addSpeedDial,
+                            onUpdateSpeedDial = viewModel::updateSpeedDial,
+                            onDeleteSpeedDial = viewModel::deleteSpeedDial,
+                            onMoveSpeedDial = viewModel::moveSpeedDial,
+                            onResetSpeedDial = viewModel::resetSpeedDialDefaults,
+                            onUpdateTabMeta = viewModel::updateBrowserTabMeta,
+                            onBlockedAd = viewModel::incrementBlockedAds,
+                            onDownloadIntercepted = viewModel::onBrowserDownloadIntercepted,
+                            onCancelRefreshMode = viewModel::cancelRefreshMode,
+                            onJumpToDownloads = { viewModel.selectTab(MainTab.DOWNLOADS) },
+                            onOpenSettings = { viewModel.selectTab(MainTab.SETTINGS) },
+                            onRequestExit = { exitAppCleanly() }
+                        )
 
-                            MainTab.DOWNLOADS -> DownloadsScreen(
-                                downloads = downloads,
-                                onAddClick = { showAddDialog = true },
-                                onPause = viewModel.coordinator::pause,
-                                onResume = viewModel.coordinator::resume,
-                                onPauseAll = viewModel.coordinator::pauseAll,
-                                onResumeAll = viewModel.coordinator::resumeAll,
-                                onDelete = viewModel.coordinator::delete,
-                                onClearCompleted = viewModel.coordinator::deleteCompleted,
-                                onRefreshInBrowser = viewModel::startBrowserLinkRefresh,
-                                onPasteNewLink = { pasteRefreshTarget = it },
-                                onOpenFile = { viewModel.coordinator.openDownloadedFile(it) },
-                                onShareFile = { viewModel.coordinator.shareDownloadedFile(it) },
-                                onExportFile = viewModel::exportToPublicDownloads
-                            )
+                        AnimatedVisibility(
+                            visible = selectedTab == MainTab.DOWNLOADS,
+                            enter = fadeIn(tween(180)) + slideInVertically(
+                                animationSpec = tween(220, easing = FastOutSlowInEasing),
+                                initialOffsetY = { it / 20 }
+                            ),
+                            exit = fadeOut(tween(150)) + slideOutVertically(
+                                animationSpec = tween(180, easing = FastOutSlowInEasing),
+                                targetOffsetY = { it / 20 }
+                            ),
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            Surface(
+                                color = palette.background,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .pointerInput(Unit) {
+                                        awaitPointerEventScope {
+                                            while (true) {
+                                                val event = awaitPointerEvent()
+                                                event.changes.forEach { it.consume() }
+                                            }
+                                        }
+                                    }
+                            ) {
+                                DownloadsScreen(
+                                    downloads = downloads,
+                                    onAddClick = { showAddDialog = true },
+                                    onPause = viewModel.coordinator::pause,
+                                    onResume = viewModel.coordinator::resume,
+                                    onPauseAll = viewModel.coordinator::pauseAll,
+                                    onResumeAll = viewModel.coordinator::resumeAll,
+                                    onDelete = viewModel.coordinator::delete,
+                                    onClearCompleted = viewModel.coordinator::deleteCompleted,
+                                    onRefreshInBrowser = viewModel::startBrowserLinkRefresh,
+                                    onPasteNewLink = { pasteRefreshTarget = it },
+                                    onOpenFile = { viewModel.coordinator.openDownloadedFile(it) },
+                                    onShareFile = { viewModel.coordinator.shareDownloadedFile(it) },
+                                    onExportFile = viewModel::exportToPublicDownloads
+                                )
+                            }
+                        }
 
-                            MainTab.SETTINGS -> SettingsScreen(
-                                settings = settings,
-                                onDefaultConnectionsChange = viewModel::setDefaultConnections,
-                                onMaxConcurrentChange = viewModel::setMaxConcurrentDownloads,
-                                onDynamicStealingChange = viewModel::setDynamicWorkStealing,
-                                onMaxRetriesChange = viewModel::setMaxRetries,
-                                onWifiOnlyChange = viewModel::setWifiOnly,
-                                onDesktopUaChange = viewModel::setDesktopUserAgent,
-                                onAddDesktopModeDomain = viewModel::addDesktopModeDomain,
-                                onRemoveDesktopModeDomain = viewModel::removeDesktopModeDomain,
-                                onSearchEngineChange = viewModel::setSearchEngine,
-                                onAutoResumeRefreshChange = viewModel::setAutoResumeOnExactRefresh,
-                                onPromptRefreshOnExpireChange = viewModel::setPromptRefreshOnExpire,
-                                onAdBlockChange = viewModel::setAdBlockEnabled,
-                                onRedirectGuardChange = viewModel::setRedirectGuardEnabled,
-                                onAddCustomBlockedDomain = viewModel::addCustomBlockedDomain,
-                                onRemoveCustomBlockedDomain = viewModel::removeCustomBlockedDomain,
-                                onClearHistory = viewModel::clearAllHistory,
-                                onClearSearchHistory = viewModel::clearSearchHistory,
-                                onAutoSaveChange = viewModel::setAutoSaveToPublicDownloads,
-                                onPickCustomFolder = { folderPickerLauncher.launch(null) },
-                                onSelectPresetFolder = { label -> viewModel.setDownloadFolder(null, label) },
-                                onNewsEnabledChange = viewModel::setNewsEnabled,
-                                onNewsLanguageChange = viewModel::setNewsLanguage,
-                                onSaveAdMobConfig = viewModel::setAdMobConfig,
-                                onPreviewAdMob = viewModel::previewAdMob,
-                                isBatteryOptimizationIgnored = batteryOptIgnoredState.value,
-                                onRequestBatteryOptimization = { requestIgnoreBatteryOptimizations() },
-                                onOpenIncognitoTab = viewModel::openIncognitoTab
-                            )
+                        AnimatedVisibility(
+                            visible = selectedTab == MainTab.SETTINGS,
+                            enter = fadeIn(tween(180)) + slideInVertically(
+                                animationSpec = tween(220, easing = FastOutSlowInEasing),
+                                initialOffsetY = { it / 20 }
+                            ),
+                            exit = fadeOut(tween(150)) + slideOutVertically(
+                                animationSpec = tween(180, easing = FastOutSlowInEasing),
+                                targetOffsetY = { it / 20 }
+                            ),
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            Surface(
+                                color = palette.background,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .pointerInput(Unit) {
+                                        awaitPointerEventScope {
+                                            while (true) {
+                                                val event = awaitPointerEvent()
+                                                event.changes.forEach { it.consume() }
+                                            }
+                                        }
+                                    }
+                            ) {
+                                SettingsScreen(
+                                    settings = settings,
+                                    onDefaultConnectionsChange = viewModel::setDefaultConnections,
+                                    onMaxConcurrentChange = viewModel::setMaxConcurrentDownloads,
+                                    onDynamicStealingChange = viewModel::setDynamicWorkStealing,
+                                    onMaxRetriesChange = viewModel::setMaxRetries,
+                                    onWifiOnlyChange = viewModel::setWifiOnly,
+                                    onDesktopUaChange = viewModel::setDesktopUserAgent,
+                                    onAddDesktopModeDomain = viewModel::addDesktopModeDomain,
+                                    onRemoveDesktopModeDomain = viewModel::removeDesktopModeDomain,
+                                    onSearchEngineChange = viewModel::setSearchEngine,
+                                    onAutoResumeRefreshChange = viewModel::setAutoResumeOnExactRefresh,
+                                    onPromptRefreshOnExpireChange = viewModel::setPromptRefreshOnExpire,
+                                    onAdBlockChange = viewModel::setAdBlockEnabled,
+                                    onRedirectGuardChange = viewModel::setRedirectGuardEnabled,
+                                    onAddCustomBlockedDomain = viewModel::addCustomBlockedDomain,
+                                    onRemoveCustomBlockedDomain = viewModel::removeCustomBlockedDomain,
+                                    onClearHistory = viewModel::clearAllHistory,
+                                    onClearSearchHistory = viewModel::clearSearchHistory,
+                                    onAutoSaveChange = viewModel::setAutoSaveToPublicDownloads,
+                                    onPickCustomFolder = { folderPickerLauncher.launch(null) },
+                                    onSelectPresetFolder = { label -> viewModel.setDownloadFolder(null, label) },
+                                    onNewsEnabledChange = viewModel::setNewsEnabled,
+                                    onNewsLanguageChange = viewModel::setNewsLanguage,
+                                    onSaveAdMobConfig = viewModel::setAdMobConfig,
+                                    onPreviewAdMob = viewModel::previewAdMob,
+                                    isBatteryOptimizationIgnored = batteryOptIgnoredState.value,
+                                    onRequestBatteryOptimization = { requestIgnoreBatteryOptimizations() },
+                                    onOpenIncognitoTab = viewModel::openIncognitoTab
+                                )
+                            }
                         }
 
                         if (validatingRefresh) {
