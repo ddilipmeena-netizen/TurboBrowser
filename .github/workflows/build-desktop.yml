@@ -1,0 +1,140 @@
+name: Build TurboBrowser Desktop (Windows & Linux)
+
+on:
+  push:
+    branches: [ main, master ]
+    paths:
+      - "desktop/**"
+      - ".github/workflows/build-desktop.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund 2>&1 | tee ../desktop-linux.log
+
+      - name: Run unit tests
+        run: |
+          set -o pipefail
+          npm test 2>&1 | tee -a ../desktop-linux.log
+
+      - name: Build Linux AppImage and DEB
+        run: |
+          set -o pipefail
+          npx electron-builder --linux AppImage deb --publish never 2>&1 | tee -a ../desktop-linux.log
+
+      - name: Report failure log to commit comment
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAIL_OUT=$(tail -n 120 ../desktop-linux.log 2>/dev/null || echo "No log")
+          python3 -c '
+          import json, sys
+          body = "### Desktop Linux build failed\n```text\n" + sys.stdin.read()[-60000:] + "\n```"
+          print(json.dumps({"body": body}))
+          ' <<< "$TAIL_OUT" > ../comment.json
+          gh api -X POST "repos/${{ github.repository }}/commits/${{ github.sha }}/comments" --input ../comment.json || true
+
+      - name: Upload Linux installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: TurboBrowser-Linux
+          path: |
+            desktop/dist/*.AppImage
+            desktop/dist/*.deb
+          retention-days: 30
+
+  build-windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Run unit tests
+        run: npm test
+
+      - name: Build Windows Installer and Portable EXE
+        shell: bash
+        run: |
+          set -o pipefail
+          npx electron-builder --win nsis portable --publish never 2>&1 | tee ../desktop-win.log
+
+      - name: Report failure log to commit comment
+        if: failure()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAIL_OUT=$(tail -n 120 ../desktop-win.log 2>/dev/null || echo "No log")
+          python3 -c '
+          import json, sys
+          body = "### Desktop Windows build failed\n```text\n" + sys.stdin.read()[-60000:] + "\n```"
+          print(json.dumps({"body": body}))
+          ' <<< "$TAIL_OUT" > ../comment.json || true
+          gh api -X POST "repos/${{ github.repository }}/commits/${{ github.sha }}/comments" --input ../comment.json || true
+
+      - name: Upload Windows installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: TurboBrowser-Windows
+          path: |
+            desktop/dist/*.exe
+          retention-days: 30
+
+  publish-release:
+    needs: [build-linux, build-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download Linux artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: TurboBrowser-Linux
+          path: release-assets
+
+      - name: Download Windows artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: TurboBrowser-Windows
+          path: release-assets
+
+      - name: List release assets
+        run: ls -lh release-assets
+
+      - name: Publish to GitHub Release (latest-desktop)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete latest-desktop --yes --cleanup-tag || true
+          gh release create latest-desktop release-assets/* \
+            --latest=false \
+            --title "TurboBrowser Desktop (Windows & Linux)" \
+            --notes "Automated desktop builds (Windows NSIS setup + Portable EXE, Linux AppImage + DEB) from commit ${{ github.sha }}." \
+            --target "${{ github.sha }}"

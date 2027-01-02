@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' 'unsafe-inline' data: https: http:; img-src 'self' data: https: http:; script-src 'self';" />
+  <title>TurboBrowser</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body class="theme-light">
+  <div id="app" class="app-shell">
+    <!-- Top Tab Strip -->
+    <header class="tab-strip">
+      <div class="brand-badge" title="TurboBrowser Desktop">⚡</div>
+      <div id="tabs-container" class="tabs-container"></div>
+      <div class="tab-actions">
+        <button id="btn-new-tab" class="icon-btn" title="New Tab (Ctrl+T)">＋</button>
+        <button id="btn-new-incognito" class="icon-btn incognito-btn" title="New Incognito Tab (Ctrl+Shift+N)">🕵</button>
+      </div>
+    </header>
+
+    <!-- Navigation & Omnibox Toolbar -->
+    <nav class="toolbar">
+      <div class="nav-buttons">
+        <button id="btn-back" class="icon-btn" title="Back (Alt+Left)">←</button>
+        <button id="btn-forward" class="icon-btn" title="Forward (Alt+Right)">→</button>
+        <button id="btn-reload" class="icon-btn" title="Reload (Ctrl+R)">↻</button>
+        <button id="btn-home" class="icon-btn" title="Home">⌂</button>
+      </div>
+
+      <div class="omnibox-wrap">
+        <div id="omnibox" class="omnibox">
+          <span id="omnibox-icon" class="omnibox-icon">🔍</span>
+          <input id="address-input" type="text" placeholder="Search or enter website URL…" autocomplete="off" spellcheck="false" />
+          <button id="btn-speed-dial-pin" class="mini-btn hidden" title="Add to Speed Dial">＋ Dial</button>
+          <button id="btn-bookmark-star" class="mini-btn hidden" title="Bookmark page">☆</button>
+        </div>
+        <div id="suggestions-dropdown" class="suggestions-dropdown hidden"></div>
+      </div>
+
+      <div class="tool-buttons">
+        <button id="btn-adblock" class="pill-btn shield-on" title="Toggle Ad & Tracker Blocker">
+          🛡 <span id="ads-blocked-badge">0</span>
+        </button>
+        <button id="btn-downloads" class="pill-btn" title="Downloads (Ctrl+J)">
+          ↓ <span id="downloads-badge" class="badge-dot hidden">0</span>
+        </button>
+        <button id="btn-bookmarks" class="icon-btn" title="Bookmarks">★</button>
+        <button id="btn-history" class="icon-btn" title="History (Ctrl+H)">↺</button>
+        <button id="btn-theme" class="icon-btn" title="Toggle Night/Light Mode">◐</button>
+        <button id="btn-settings" class="icon-btn" title="Settings (Ctrl+,)">⚙</button>
+      </div>
+    </nav>
+
+    <!-- Thin Animated Progress Bar -->
+    <div class="progress-track">
+      <div id="progress-bar" class="progress-bar"></div>
+    </div>
+
+    <!-- Redirect Guard Banner -->
+    <div id="redirect-banner" class="redirect-banner hidden">
+      <span id="redirect-banner-text">Redirected from another site</span>
+      <div class="row gap-8">
+        <button id="btn-back-main-site" class="btn-sm btn-primary">← Back to Main Site</button>
+        <button id="btn-dismiss-redirect" class="btn-sm btn-ghost">Dismiss</button>
+      </div>
+    </div>
+
+    <!-- Persistent Multi-Tab Viewport (webviews stay alive when overlays open!) -->
+    <main id="viewport" class="viewport">
+      <!-- Turbo Home Screen (shown when active tab is turbo://home) -->
+      <section id="home-view" class="home-view hidden">
+        <div class="home-inner">
+          <div class="home-hero">
+            <div class="hero-logo">⚡ TurboBrowser</div>
+            <div id="home-subtitle" class="hero-sub">Fast multi-connection Chromium browser &amp; resumable downloader</div>
+            <form id="home-search-form" class="home-search">
+              <span class="search-glyph">🔍</span>
+              <input id="home-search-input" type="text" placeholder="Search Google or enter URL…" autocomplete="off" />
+              <button type="submit" class="btn-primary">Go</button>
+            </form>
+          </div>
+
+          <div class="section-header">
+            <h3>Speed Dial</h3>
+            <div class="row gap-8">
+              <button id="btn-home-downloads" class="btn-sm btn-outline">↓ Downloads (<span id="home-dl-count">0</span>)</button>
+              <button id="btn-home-add-dial" class="btn-sm btn-primary">＋ Add Site</button>
+            </div>
+          </div>
+          <div id="speed-dial-grid" class="speed-dial-grid"></div>
+
+          <div id="news-section" class="news-section">
+            <div class="section-header">
+              <h3>Latest News</h3>
+              <div class="row gap-8">
+                <button id="btn-news-en" class="chip active">English</button>
+                <button id="btn-news-hi" class="chip">हिंदी</button>
+                <button id="btn-news-refresh" class="icon-btn" title="Refresh News">↻</button>
+              </div>
+            </div>
+            <div id="news-list" class="news-grid"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Live <webview> containers are mounted dynamically inside here -->
+      <div id="webviews-layer" class="webviews-layer"></div>
+
+      <!-- Downloads Full Overlay (never unmounts webviews!) -->
+      <aside id="downloads-overlay" class="overlay hidden">
+        <div class="overlay-card">
+          <div class="overlay-header">
+            <div>
+              <h2>Downloads</h2>
+              <span id="dl-folder-label" class="muted small"></span>
+            </div>
+            <div class="row gap-8">
+              <button id="btn-dl-add" class="btn-sm btn-primary">＋ New Download</button>
+              <button id="btn-dl-pause-all" class="btn-sm btn-outline">Pause All</button>
+              <button id="btn-dl-resume-all" class="btn-sm btn-outline">Resume All</button>
+              <button id="btn-dl-clear-done" class="btn-sm btn-danger-outline">Clear Done</button>
+              <button id="btn-dl-close" class="icon-btn" title="Close (Esc)">✕</button>
+            </div>
+          </div>
+          <div id="downloads-list" class="overlay-body"></div>
+        </div>
+      </aside>
+
+      <!-- Settings Overlay -->
+      <aside id="settings-overlay" class="overlay hidden">
+        <div class="overlay-card">
+          <div class="overlay-header">
+            <h2>Turbo Settings</h2>
+            <button id="btn-settings-close" class="icon-btn" title="Close (Esc)">✕</button>
+          </div>
+          <div class="overlay-body settings-grid">
+            <div class="card">
+              <h3>Download Folder &amp; Engine</h3>
+              <label class="field-label">Download Folder</label>
+              <div class="row gap-8">
+                <input id="set-download-folder" type="text" readonly class="flex-1" />
+                <button id="btn-pick-folder" class="btn-sm btn-primary">Change Folder</button>
+              </div>
+              <label class="field-label mt-12">Default Parallel Connections: <strong id="set-conn-val">16</strong></label>
+              <input id="set-conn-range" type="range" min="1" max="32" value="16" />
+              <label class="field-label mt-12">Auto-Retry Attempts: <strong id="set-retry-val">5</strong></label>
+              <input id="set-retry-range" type="range" min="0" max="10" value="5" />
+              <label class="switch-row mt-12">
+                <span>Show popup to open source site when a link expires</span>
+                <input id="set-expire-popup" type="checkbox" checked />
+              </label>
+            </div>
+
+            <div class="card">
+              <h3>Privacy, Ad Block &amp; Redirect Guard</h3>
+              <label class="switch-row">
+                <span>Ad &amp; Tracker Blocker (preserves Google Drive / GitHub)</span>
+                <input id="set-adblock" type="checkbox" checked />
+              </label>
+              <label class="switch-row">
+                <span>Redirect Guard (blocks popup hijacks &amp; adds Back to Site)</span>
+                <input id="set-redirect-guard" type="checkbox" checked />
+              </label>
+              <label class="field-label mt-12">Custom Blocked Domains</label>
+              <div class="row gap-8">
+                <input id="set-block-input" type="text" placeholder="ads.example.com" class="flex-1" />
+                <button id="btn-add-block-domain" class="btn-sm btn-primary">Block</button>
+              </div>
+              <div id="custom-blocked-chips" class="chips-wrap mt-8"></div>
+              <div class="row gap-8 mt-12">
+                <button id="btn-clear-searches" class="btn-sm btn-outline">Clear Search History</button>
+                <button id="btn-clear-history" class="btn-sm btn-danger-outline">Clear Browsing History</button>
+              </div>
+            </div>
+
+            <div class="card">
+              <h3>Browser &amp; News</h3>
+              <label class="field-label">Search Engine</label>
+              <select id="set-search-engine">
+                <option value="GOOGLE">Google</option>
+                <option value="DUCKDUCKGO">DuckDuckGo</option>
+                <option value="BING">Bing</option>
+              </select>
+              <label class="switch-row mt-12">
+                <span>Show Latest News on Home Screen</span>
+                <input id="set-news-enabled" type="checkbox" checked />
+              </label>
+              <label class="field-label mt-12">News Language</label>
+              <select id="set-news-lang">
+                <option value="ENGLISH">English (India)</option>
+                <option value="HINDI">हिंदी (Hindi)</option>
+              </select>
+              <label class="switch-row mt-12">
+                <span>Dark / Night Mode</span>
+                <input id="set-night-mode" type="checkbox" />
+              </label>
+              <div class="mt-12 row gap-8">
+                <button id="btn-reset-speeddial" class="btn-sm btn-outline">Reset Default Speed Dial</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </aside>
+
+      <!-- History / Bookmarks Overlay -->
+      <aside id="list-overlay" class="overlay hidden">
+        <div class="overlay-card narrow">
+          <div class="overlay-header">
+            <h2 id="list-overlay-title">History</h2>
+            <div class="row gap-8">
+              <button id="btn-list-clear" class="btn-sm btn-danger-outline hidden">Clear All</button>
+              <button id="btn-list-close" class="icon-btn" title="Close">✕</button>
+            </div>
+          </div>
+          <div id="list-overlay-body" class="overlay-body"></div>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <!-- Modal Container -->
+  <div id="modal-backdrop" class="modal-backdrop hidden">
+    <div id="modal-box" class="modal-box"></div>
+  </div>
+
+  <!-- White Readable Toasts -->
+  <div id="toast-container" class="toast-container"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>
