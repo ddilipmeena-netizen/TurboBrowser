@@ -12,12 +12,20 @@ const {
   sanitizeFileName,
 } = require('./url-utils');
 
+const {
+  isAllowedHttpUrl,
+  isPathInsideDir,
+} = require('./security');
+
 const DEFAULT_UA =
-  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36';
 
 const HARD_EXPIRY_CODES = new Set([401, 403, 404, 410, 416]);
 
 function pickClient(urlStr) {
+  if (!isAllowedHttpUrl(urlStr)) {
+    throw new Error('Blocked unsupported URL scheme (only http/https allowed)');
+  }
   return urlStr.startsWith('https://') ? https : http;
 }
 
@@ -27,7 +35,7 @@ function buildHeaders({ referer, cookies, userAgent, range } = {}) {
     Accept: '*/*',
     'Accept-Encoding': 'identity',
   };
-  if (referer) headers.Referer = referer;
+  if (referer && isAllowedHttpUrl(referer)) headers.Referer = referer;
   if (cookies) headers.Cookie = cookies;
   if (range) headers.Range = range;
   return headers;
@@ -35,20 +43,28 @@ function buildHeaders({ referer, cookies, userAgent, range } = {}) {
 
 function resolveUniqueFilePath(dir, fileName) {
   fs.mkdirSync(dir, { recursive: true });
-  const clean = sanitizeFileName(fileName) || 'download';
+  const baseDir = path.resolve(dir);
+  const rawBase = path.basename(sanitizeFileName(fileName) || 'download');
+  const clean = rawBase && rawBase !== '.' && rawBase !== '..' ? rawBase : 'download';
   const ext = path.extname(clean);
   const base = ext ? clean.slice(0, -ext.length) : clean;
-  let candidate = path.join(dir, clean);
+  let candidate = path.join(baseDir, clean);
   let i = 1;
   while (fs.existsSync(candidate)) {
-    candidate = path.join(dir, `${base} (${i})${ext}`);
+    candidate = path.join(baseDir, `${base} (${i})${ext}`);
     i += 1;
+  }
+  if (!isPathInsideDir(candidate, baseDir)) {
+    throw new Error('Refusing unsafe download target path');
   }
   return candidate;
 }
 
 function probeUrl(rawUrl, options = {}, redirectCount = 0) {
   const targetUrl = resolveGoogleDriveDownloadUrl(rawUrl);
+  if (!isAllowedHttpUrl(targetUrl)) {
+    return Promise.reject(new Error('Blocked unsupported URL scheme (only http/https allowed)'));
+  }
   if (redirectCount > 10) {
     return Promise.reject(new Error('Too many redirects'));
   }
@@ -256,10 +272,13 @@ class DownloadManager extends EventEmitter {
   }
 
   async addDownload({ url, fileName, pageUrl, connections, referer, cookies, userAgent, startImmediately = true }) {
+    const cleanUrl = resolveGoogleDriveDownloadUrl(String(url || '').trim());
+    if (!isAllowedHttpUrl(cleanUrl)) {
+      throw new Error('Blocked unsupported URL scheme (only http/https allowed)');
+    }
     const settings = this.getSettings();
     const id = this.nextId++;
     const now = Date.now();
-    const cleanUrl = resolveGoogleDriveDownloadUrl(String(url || '').trim());
     const initialName = sanitizeFileName(fileName) || guessFileName(cleanUrl);
     const task = {
       id,
@@ -369,6 +388,9 @@ class DownloadManager extends EventEmitter {
   }
 
   async validateAndReplaceLink(id, newUrl, { referer, cookies, restartFromZero = false } = {}) {
+    if (!isAllowedHttpUrl(newUrl)) {
+      throw new Error('Blocked unsupported URL scheme (only http/https allowed)');
+    }
     const numId = Number(id);
     const task = this.tasks.get(numId);
     if (!task) throw new Error('Download not found');
@@ -617,6 +639,9 @@ class DownloadManager extends EventEmitter {
             res.resume();
             ctrl.requests.delete(req);
             const nextUrl = new URL(res.headers.location, task.url).toString();
+            if (!isAllowedHttpUrl(nextUrl)) {
+              return reject(new Error('Blocked redirect to unsupported URL scheme'));
+            }
             const cloneTask = { ...task, url: nextUrl };
             this._downloadSegment(cloneTask, seg, fd, ctrl, redirectCount + 1).then(resolve, reject);
             return;

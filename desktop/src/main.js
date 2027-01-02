@@ -8,6 +8,13 @@ const { DownloadManager, probeUrl, DEFAULT_UA } = require('./download-engine');
 const { shouldBlockRequest, shouldBlockPopup, normalizeDomain } = require('./adblocker');
 const { fetchLatestNews, fetchGoogleSuggestions } = require('./news-suggest');
 const { guessFileName, chooseBestFileName, resolveGoogleDriveDownloadUrl } = require('./url-utils');
+const {
+  isAllowedHttpUrl,
+  isExecutableFileName,
+  isSafeOpenPath,
+  isAllowedPermission,
+  sanitizeGuestWebPreferences,
+} = require('./security');
 
 let mainWindow = null;
 let store = null;
@@ -26,6 +33,13 @@ function attachSessionHooks(ses) {
   hookedSessions.add(ses);
 
   ses.setUserAgent(DEFAULT_UA);
+
+  ses.setPermissionRequestHandler((_webContents, permission, callback) => {
+    callback(isAllowedPermission(permission));
+  });
+  ses.setPermissionCheckHandler((_webContents, permission) => {
+    return isAllowedPermission(permission);
+  });
 
   ses.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*'] }, (details, callback) => {
     const settings = store.getState().settings;
@@ -51,7 +65,10 @@ function attachSessionHooks(ses) {
     const pageUrl = webContents ? webContents.getURL() : '';
     const mimeType = item.getMimeType();
 
-    // Hand off to TurboBrowser's 1-32 connection download manager
+    // Hand off to TurboBrowser's 1-32 connection download manager (http/https only)
+    if (!isAllowedHttpUrl(downloadUrl)) {
+      return;
+    }
     event.preventDefault();
     item.cancel();
 
@@ -88,6 +105,7 @@ function attachSessionHooks(ses) {
 
 function createWindow() {
   const iconPath = path.join(__dirname, '..', 'build', 'icon.png');
+  const indexHtmlPath = path.join(__dirname, 'renderer', 'index.html');
   mainWindow = new BrowserWindow({
     width: 1280,
     height: 820,
@@ -102,11 +120,38 @@ function createWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       webviewTag: true,
-      sandbox: false,
+      sandbox: true,
+      webSecurity: true,
+      allowRunningInsecureContent: false,
     },
   });
 
   Menu.setApplicationMenu(null);
+
+  // Prevent the shell UI window itself from ever navigating to external/untrusted pages
+  mainWindow.webContents.on('will-navigate', (event, targetUrl) => {
+    if (!targetUrl.startsWith('file://') || !targetUrl.includes('renderer/index.html')) {
+      event.preventDefault();
+      if (isAllowedHttpUrl(targetUrl)) {
+        sendToRenderer('tab:open-url', { url: targetUrl, fromSource: '' });
+      }
+    }
+  });
+
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (isAllowedHttpUrl(url)) {
+      sendToRenderer('tab:open-url', { url, fromSource: '' });
+    }
+    return { action: 'deny' };
+  });
+
+  // Harden every guest <webview> before attachment (blocks untrusted preload injection)
+  mainWindow.webContents.on('will-attach-webview', (event, webPreferences, params) => {
+    sanitizeGuestWebPreferences(webPreferences);
+    if (params.src && params.src !== 'about:blank' && !isAllowedHttpUrl(params.src)) {
+      event.preventDefault();
+    }
+  });
 
   mainWindow.webContents.on('did-attach-webview', (_evt, webContents) => {
     attachSessionHooks(webContents.session);
@@ -115,19 +160,20 @@ function createWindow() {
     webContents.setWindowOpenHandler(({ url }) => {
       const sourceUrl = webContents.getURL();
       const settings = store.getState().settings;
+      if (!isAllowedHttpUrl(url)) {
+        return { action: 'deny' };
+      }
       if (shouldBlockPopup(url, sourceUrl, settings.redirectGuardEnabled)) {
         adsBlockedCount += 1;
         sendToRenderer('ads:blocked', adsBlockedCount);
         return { action: 'deny' };
       }
-      if (/^https?:\/\//i.test(url)) {
-        sendToRenderer('tab:open-url', { url, fromSource: sourceUrl });
-      }
+      sendToRenderer('tab:open-url', { url, fromSource: sourceUrl });
       return { action: 'deny' };
     });
   });
 
-  mainWindow.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+  mainWindow.loadFile(indexHtmlPath);
 
   mainWindow.on('closed', () => {
     mainWindow = null;
@@ -160,12 +206,21 @@ function registerIpc() {
     return res.filePaths[0];
   });
 
-  ipcMain.handle('speeddial:add', (_e, { title, url, color }) => store.addSpeedDial(title, url, color));
-  ipcMain.handle('speeddial:update', (_e, { id, title, url, color }) => store.updateSpeedDial(id, title, url, color));
+  ipcMain.handle('speeddial:add', (_e, { title, url, color }) => {
+    if (!isAllowedHttpUrl(url)) throw new Error('Only http/https URLs allowed');
+    return store.addSpeedDial(title, url, color);
+  });
+  ipcMain.handle('speeddial:update', (_e, { id, title, url, color }) => {
+    if (!isAllowedHttpUrl(url)) throw new Error('Only http/https URLs allowed');
+    return store.updateSpeedDial(id, title, url, color);
+  });
   ipcMain.handle('speeddial:delete', (_e, id) => store.deleteSpeedDial(id));
   ipcMain.handle('speeddial:reset', () => store.resetSpeedDial());
 
-  ipcMain.handle('bookmark:toggle', (_e, { title, url }) => store.toggleBookmark(title, url));
+  ipcMain.handle('bookmark:toggle', (_e, { title, url }) => {
+    if (!isAllowedHttpUrl(url)) return store.getState().bookmarks;
+    return store.toggleBookmark(title, url);
+  });
   ipcMain.handle('bookmark:delete', (_e, id) => store.deleteBookmark(id));
 
   ipcMain.handle('history:record', (_e, { title, url }) => {
@@ -197,13 +252,19 @@ function registerIpc() {
   // Download manager IPC
   ipcMain.handle('downloads:list', () => downloadManager.list());
   ipcMain.handle('downloads:probe', async (_e, { url, referer, cookies }) => {
+    if (!isAllowedHttpUrl(url)) return { error: 'Only http/https URLs allowed' };
     try {
       return await probeUrl(url, { referer, cookies, userAgent: DEFAULT_UA });
     } catch (err) {
       return { error: err.message };
     }
   });
-  ipcMain.handle('downloads:add', (_e, payload) => downloadManager.addDownload(payload));
+  ipcMain.handle('downloads:add', (_e, payload) => {
+    if (!payload || !isAllowedHttpUrl(payload.url)) {
+      throw new Error('Only http/https URLs allowed');
+    }
+    return downloadManager.addDownload(payload);
+  });
   ipcMain.handle('downloads:pause', (_e, id) => downloadManager.pause(id));
   ipcMain.handle('downloads:resume', (_e, id) => downloadManager.resume(id));
   ipcMain.handle('downloads:pause-all', () => downloadManager.pauseAll());
@@ -212,18 +273,34 @@ function registerIpc() {
   ipcMain.handle('downloads:clear-completed', (_e, { deleteFiles }) =>
     downloadManager.clearCompleted(deleteFiles)
   );
-  ipcMain.handle('downloads:change-link', (_e, { id, newUrl, referer, cookies, restartFromZero }) =>
-    downloadManager.validateAndReplaceLink(id, newUrl, { referer, cookies, restartFromZero })
-  );
-  ipcMain.handle('downloads:open-file', async (_e, filePath) => {
-    if (!filePath || !fs.existsSync(filePath)) return 'File not found on disk';
-    return shell.openPath(filePath);
+  ipcMain.handle('downloads:change-link', (_e, { id, newUrl, referer, cookies, restartFromZero }) => {
+    if (!isAllowedHttpUrl(newUrl)) throw new Error('Only http/https URLs allowed');
+    return downloadManager.validateAndReplaceLink(id, newUrl, { referer, cookies, restartFromZero });
+  });
+  ipcMain.handle('downloads:open-file', async (_e, payload) => {
+    const filePath = typeof payload === 'string' ? payload : payload?.filePath;
+    const confirmed = typeof payload === 'object' && Boolean(payload?.confirmed);
+    const allowedPaths = downloadManager.list().map((t) => t.filePath).filter(Boolean);
+    const downloadDir = store.getState().settings.downloadFolder;
+    if (!isSafeOpenPath(filePath, allowedPaths, downloadDir)) {
+      return { error: 'Blocked unsafe file path outside downloads' };
+    }
+    if (!fs.existsSync(filePath)) {
+      return { error: 'File not found on disk' };
+    }
+    if (isExecutableFileName(filePath) && !confirmed) {
+      return { needsConfirm: true, fileName: path.basename(filePath) };
+    }
+    const err = await shell.openPath(filePath);
+    return err ? { error: err } : { ok: true };
   });
   ipcMain.handle('downloads:show-in-folder', (_e, filePath) => {
-    if (filePath && fs.existsSync(filePath)) {
+    const allowedPaths = downloadManager.list().map((t) => t.filePath).filter(Boolean);
+    const downloadDir = store.getState().settings.downloadFolder;
+    if (filePath && isSafeOpenPath(filePath, allowedPaths, downloadDir) && fs.existsSync(filePath)) {
       shell.showItemInFolder(filePath);
     } else {
-      shell.openPath(store.getState().settings.downloadFolder);
+      shell.openPath(downloadDir);
     }
     return true;
   });

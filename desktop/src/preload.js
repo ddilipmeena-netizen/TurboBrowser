@@ -41,7 +41,7 @@ contextBridge.exposeInMainWorld('turbo', {
   deleteDownload: (id, deleteFile) => ipcRenderer.invoke('downloads:delete', { id, deleteFile }),
   clearCompletedDownloads: (deleteFiles) => ipcRenderer.invoke('downloads:clear-completed', { deleteFiles }),
   changeDownloadLink: (payload) => ipcRenderer.invoke('downloads:change-link', payload),
-  openFile: (filePath) => ipcRenderer.invoke('downloads:open-file', filePath),
+  openFile: (filePath, confirmed = false) => ipcRenderer.invoke('downloads:open-file', { filePath, confirmed }),
   showInFolder: (filePath) => ipcRenderer.invoke('downloads:show-in-folder', filePath),
 
   onDownloadsUpdate: (cb) => subscribe('downloads:update', cb),

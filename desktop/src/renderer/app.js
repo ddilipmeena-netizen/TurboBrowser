@@ -68,7 +68,8 @@
   function normalizeInput(input) {
     const t = String(input || '').trim();
     if (!t || t === HOME_URL) return HOME_URL;
-    if (/^https?:\/\//i.test(t) || /^about:/i.test(t)) return t;
+    if (/^(javascript|vbscript|data|file):/i.test(t)) return HOME_URL;
+    if (/^https?:\/\//i.test(t) || t.toLowerCase() === 'about:blank') return t;
     const noSpaces = !/\s/.test(t);
     if (
       noSpaces &&
@@ -577,7 +578,33 @@
           const act = btn.dataset.act;
           if (act === 'pause') window.turbo.pauseDownload(d.id);
           if (act === 'resume') window.turbo.resumeDownload(d.id);
-          if (act === 'open') window.turbo.openFile(d.filePath).then((err) => err && showToast(err));
+          if (act === 'open') {
+            window.turbo.openFile(d.filePath, false).then((res) => {
+              if (!res) return;
+              if (res.error) {
+                showToast(res.error);
+              } else if (res.needsConfirm) {
+                showModal(
+                  `
+                  <h3>⚠ Open Executable File?</h3>
+                  <div class="small"><strong>${esc(res.fileName)}</strong></div>
+                  <div class="small muted mt-8">This file can run code on your computer. Only open it if you trust the website you downloaded it from.</div>
+                  <div class="modal-actions">
+                    <button class="btn-outline" id="md-exe-cancel">Cancel</button>
+                    <button class="btn-primary" style="background:var(--amber)" id="md-exe-open">Open Anyway</button>
+                  </div>
+                  `,
+                  (box, close) => {
+                    box.querySelector('#md-exe-cancel').addEventListener('click', close);
+                    box.querySelector('#md-exe-open').addEventListener('click', () => {
+                      close();
+                      window.turbo.openFile(d.filePath, true).then((r2) => r2?.error && showToast(r2.error));
+                    });
+                  }
+                );
+              }
+            });
+          }
           if (act === 'folder') window.turbo.showInFolder(d.filePath);
           if (act === 'source') createTab({ url: d.pageUrl, activate: true });
           if (act === 'change-link') openChangeLinkModal(d);
