@@ -131,9 +131,11 @@ jobs:
       - name: Publish to GitHub Release (latest-desktop)
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          gh release delete latest-desktop --yes --cleanup-tag || true
+          gh release delete latest-desktop -R "$GH_REPO" --yes --cleanup-tag || true
           gh release create latest-desktop release-assets/* \
+            -R "$GH_REPO" \
             --latest=false \
             --title "TurboBrowser Desktop (Windows & Linux)" \
             --notes "Automated desktop builds (Windows NSIS setup + Portable EXE, Linux AppImage + DEB) from commit ${{ github.sha }}." \
